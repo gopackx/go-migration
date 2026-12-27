@@ -14,6 +14,9 @@ func RegisterMigrateRollbackCommand(register func(name, desc string, handler fun
 
 	register("migrate:rollback", "Rollback the last batch of migrations",
 		func(args []string, flags *flag.FlagSet) error {
+			if err := noArgs(args); err != nil {
+				return err
+			}
 			ctx := getCtx()
 			if ctx == nil || ctx.Migrator == nil {
 				return fmt.Errorf("migrator not initialized")

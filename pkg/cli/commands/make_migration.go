@@ -17,8 +17,9 @@ func RegisterMakeMigrationCommand(register func(name, desc string, handler func(
 
 	register("make:migration", "Generate a new migration file",
 		func(args []string, flags *flag.FlagSet) error {
-			if len(args) < 1 {
-				return fmt.Errorf("requires exactly 1 arg(s), only received 0")
+			name, err := oneArg(args)
+			if err != nil {
+				return err
 			}
 
 			ctx := getCtx()
@@ -26,12 +27,16 @@ func RegisterMakeMigrationCommand(register func(name, desc string, handler func(
 				return fmt.Errorf("generator not initialized")
 			}
 
+			if *create != "" && *table != "" {
+				return fmt.Errorf("--create and --table cannot be used together")
+			}
+
 			opts := generator.MigrationOptions{
 				CreateTable: *create,
 				AlterTable:  *table,
 			}
 
-			path, err := ctx.Generator.Migration(args[0], opts)
+			path, err := ctx.Generator.Migration(name, opts)
 			if err != nil {
 				return err
 			}

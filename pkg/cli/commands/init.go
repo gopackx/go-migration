@@ -20,6 +20,9 @@ func RegisterInitCommand(register func(name, desc string, handler func(args []st
 
 	register("init", "Scaffold a new go-migration project",
 		func(args []string, flags *flag.FlagSet) error {
+			if err := noArgs(args); err != nil {
+				return err
+			}
 			cwd, err := os.Getwd()
 			if err != nil {
 				return fmt.Errorf("get working directory: %w", err)

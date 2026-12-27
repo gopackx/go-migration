@@ -110,6 +110,8 @@ func run() error {
 
 	// cmdCtx is populated lazily by the pre-run hook for commands that need DB.
 	var cmdCtx *commands.CommandContext
+	// report prints the result of the commands that run migrations.
+	var report *migrationReport
 	// connManager is stored so we can defer Close().
 	var connManager *database.Manager
 
@@ -222,8 +224,14 @@ func run() error {
 
 		// Enable dry-run mode if the command has --dry-run flag set.
 		dryRunFlag := flags.Lookup("dry-run")
-		if dryRunFlag != nil && dryRunFlag.Value.String() == "true" {
+		dryRun := dryRunFlag != nil && dryRunFlag.Value.String() == "true"
+		if dryRun {
 			opts = append(opts, migrator.WithDryRun(os.Stdout))
+		}
+
+		// Print each migration as it completes.
+		if report = newMigrationReport(out, cmdName, dryRun); report != nil {
+			opts = append(opts, migrator.WithProgress(report.progress))
 		}
 
 		// Migration lock settings (--lock-timeout, --no-lock) on the commands
@@ -277,6 +285,9 @@ func run() error {
 
 	// Run the CLI.
 	err := cliApp.Run(nil)
+	if err == nil && report != nil {
+		report.finish()
+	}
 
 	// Cleanup: close all database connections.
 	if connManager != nil {

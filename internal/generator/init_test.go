@@ -222,6 +222,22 @@ func TestScaffold_DirectoryPermissions(t *testing.T) {
 	}
 }
 
+// writePackages puts a Go file in the migrations and seeders directories, as in
+// a project that already has migrations. Its package name differs from the
+// directory name, so a doc.go added by Scaffold would break the build.
+func writePackages(t *testing.T, dir string) {
+	t.Helper()
+	for _, pkg := range []string{"migrations", "seeders"} {
+		p := filepath.Join(dir, "database", pkg)
+		if err := os.MkdirAll(p, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(p, "users.go"), []byte("package db"+pkg+"\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestScaffold_CreatesFiles(t *testing.T) {
 	dir := t.TempDir()
 	stdout := &strings.Builder{}
@@ -234,6 +250,8 @@ func TestScaffold_CreatesFiles(t *testing.T) {
 	}
 
 	expectedFiles := []string{
+		filepath.Join("database", "migrations", "doc.go"),
+		filepath.Join("database", "seeders", "doc.go"),
 		filepath.Join("cmd", "migrator", "main.go"),
 		"migration.json",
 	}
@@ -295,6 +313,7 @@ func TestScaffold_SkipsExistingFilesWithoutForce(t *testing.T) {
 	originalMain := []byte("// original main.go content\n")
 	originalConfig := []byte(`{"default":"default"}`)
 	os.WriteFile(filepath.Join(dir, "cmd", "migrator", "main.go"), originalMain, 0644)
+	writePackages(t, dir)
 	os.WriteFile(filepath.Join(dir, "migration.json"), originalConfig, 0644)
 
 	s := NewInitScaffolder(dir, "github.com/user/myapp", false, stdout, stderr)
@@ -340,6 +359,7 @@ func TestScaffold_ForceOverwritesExistingFiles(t *testing.T) {
 	// Create directories and pre-existing files
 	os.MkdirAll(filepath.Join(dir, "cmd", "migrator"), 0755)
 	os.WriteFile(filepath.Join(dir, "cmd", "migrator", "main.go"), []byte("// old"), 0644)
+	writePackages(t, dir)
 	os.WriteFile(filepath.Join(dir, "migration.json"), []byte("{}"), 0644)
 
 	s := NewInitScaffolder(dir, "github.com/user/myapp", true, stdout, stderr)
@@ -381,6 +401,7 @@ func TestScaffold_WarningMessagesToStderr(t *testing.T) {
 	// Create only main.go, not config
 	os.MkdirAll(filepath.Join(dir, "cmd", "migrator"), 0755)
 	os.WriteFile(filepath.Join(dir, "cmd", "migrator", "main.go"), []byte("// existing"), 0644)
+	writePackages(t, dir)
 
 	s := NewInitScaffolder(dir, "github.com/user/myapp", false, stdout, stderr)
 	result, err := s.Scaffold()
@@ -462,6 +483,7 @@ func TestScaffold_SummaryOutput_WithSkippedFiles(t *testing.T) {
 	// Pre-create both files so they get skipped
 	os.MkdirAll(filepath.Join(dir, "cmd", "migrator"), 0755)
 	os.WriteFile(filepath.Join(dir, "cmd", "migrator", "main.go"), []byte("// existing"), 0644)
+	writePackages(t, dir)
 	os.WriteFile(filepath.Join(dir, "migration.json"), []byte("{}"), 0644)
 
 	s := NewInitScaffolder(dir, "github.com/user/myapp", false, stdout, stderr)

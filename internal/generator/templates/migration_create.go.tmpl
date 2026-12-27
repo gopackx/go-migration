@@ -14,7 +14,7 @@ func init() {
 
 // Up runs the migration.
 func (m *{{.StructName}}) Up(s *schema.Builder) error {
-	return s.Create("{{.TableName}}", func(bp *schema.Blueprint) {
+	return s.Create({{printf "%q" .TableName}}, func(bp *schema.Blueprint) {
 		bp.ID()
 		bp.Timestamps()
 	})
@@ -22,5 +22,5 @@ func (m *{{.StructName}}) Up(s *schema.Builder) error {
 
 // Down reverses the migration.
 func (m *{{.StructName}}) Down(s *schema.Builder) error {
-	return s.Drop("{{.TableName}}")
+	return s.Drop({{printf "%q" .TableName}})
 }

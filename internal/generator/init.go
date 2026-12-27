@@ -79,6 +79,20 @@ var initDirs = []string{
 	filepath.Join("cmd", "migrator"),
 }
 
+// writePackageDoc creates a file with only a package clause at path, unless its
+// directory already holds a Go file, and reports whether it did.
+func (s *InitScaffolder) writePackageDoc(path, pkg string) (bool, error) {
+	existing, err := filepath.Glob(filepath.Join(filepath.Dir(path), "*.go"))
+	if err != nil || len(existing) > 0 {
+		return false, err
+	}
+	content := fmt.Sprintf("// Package %s holds the database %s, which register themselves when\n// the package is imported.\npackage %s\n", pkg, pkg, pkg)
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+		return false, fmt.Errorf("write file %s: %w", path, err)
+	}
+	return true, nil
+}
+
 // Scaffold creates the project directory structure and generated files.
 // It returns an InitResult summarizing what was created or skipped.
 func (s *InitScaffolder) Scaffold() (*InitResult, error) {
@@ -99,6 +113,19 @@ func (s *InitScaffolder) Scaffold() (*InitResult, error) {
 	type fileSpec struct {
 		tmplName string
 		relPath  string
+	}
+
+	// cmd/migrator/main.go imports the migrations and the seeders, which does
+	// not compile while those directories hold no Go file.
+	for _, pkg := range []string{"migrations", "seeders"} {
+		relPath := filepath.Join("database", pkg, "doc.go")
+		created, err := s.writePackageDoc(filepath.Join(s.baseDir, relPath), pkg)
+		if err != nil {
+			return nil, err
+		}
+		if created {
+			result.FilesCreated = append(result.FilesCreated, relPath)
+		}
 	}
 
 	files := []fileSpec{

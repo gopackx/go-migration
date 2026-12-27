@@ -23,6 +23,9 @@ func RegisterMigrateStatusCommand(register func(name, desc string, handler func(
 
 	register("migrate:status", "Show the status of each migration",
 		func(args []string, flags *flag.FlagSet) error {
+			if err := noArgs(args); err != nil {
+				return err
+			}
 			ctx := getCtx()
 			if ctx == nil || ctx.Migrator == nil {
 				return fmt.Errorf("migrator not initialized")

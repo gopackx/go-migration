@@ -217,7 +217,7 @@ func (r *Router) printHelp() {
 	fmt.Fprintln(r.out, "  go-migration make:seeder users")
 	fmt.Fprintln(r.out, "  go-migration make:factory users")
 	fmt.Fprintln(r.out, "  go-migration db:seed                  Run all seeders")
-	fmt.Fprintln(r.out, "  go-migration db:seed --class=users    Run a specific seeder")
+	fmt.Fprintln(r.out, "  go-migration db:seed --class=Users    Run a specific seeder")
 }
 
 // printAvailableCommands prints the sorted list of registered commands.

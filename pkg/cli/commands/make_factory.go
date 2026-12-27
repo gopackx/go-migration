@@ -12,8 +12,9 @@ import (
 func RegisterMakeFactoryCommand(register func(name, desc string, handler func(args []string, flags *flag.FlagSet) error, setupFlags func(fs *flag.FlagSet)), getCtx func() *CommandContext, out io.Writer) {
 	register("make:factory", "Generate a new factory file",
 		func(args []string, flags *flag.FlagSet) error {
-			if len(args) < 1 {
-				return fmt.Errorf("requires exactly 1 arg(s), only received 0")
+			name, err := oneArg(args)
+			if err != nil {
+				return err
 			}
 
 			ctx := getCtx()
@@ -21,7 +22,7 @@ func RegisterMakeFactoryCommand(register func(name, desc string, handler func(ar
 				return fmt.Errorf("generator not initialized")
 			}
 
-			path, err := ctx.Generator.Factory(args[0])
+			path, err := ctx.Generator.Factory(name)
 			if err != nil {
 				return err
 			}

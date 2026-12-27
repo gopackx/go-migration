@@ -13,9 +13,15 @@ func RegisterSeedCommand(register func(name, desc string, handler func(args []st
 
 	register("db:seed", "Run database seeders",
 		func(args []string, flags *flag.FlagSet) error {
+			if err := noArgs(args); err != nil {
+				return err
+			}
 			ctx := getCtx()
 			if ctx == nil || ctx.Seeder == nil {
 				return fmt.Errorf("seeder runner not initialized")
+			}
+			if *class != "" && *tag != "" {
+				return fmt.Errorf("--class and --tag cannot be used together")
 			}
 			return withLock(ctx, func() error {
 				if *class != "" {

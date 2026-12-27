@@ -12,12 +12,15 @@ func RegisterMigrateResetCommand(register func(name, desc string, handler func(a
 
 	register("migrate:reset", "Rollback all migrations",
 		func(args []string, flags *flag.FlagSet) error {
+			if err := noArgs(args); err != nil {
+				return err
+			}
 			ctx := getCtx()
 			if ctx == nil || ctx.Migrator == nil {
 				return fmt.Errorf("migrator not initialized")
 			}
 
-			if !*force {
+			if !*force && !isDryRun(flags) {
 				confirmed, err := confirm(in, out, "Are you sure you want to rollback all migrations?")
 				if err != nil {
 					return err

@@ -13,6 +13,9 @@ func RegisterSeedRollbackCommand(register func(name, desc string, handler func(a
 
 	register("db:seed:rollback", "Rollback a specific database seeder",
 		func(args []string, flags *flag.FlagSet) error {
+			if err := noArgs(args); err != nil {
+				return err
+			}
 			ctx := getCtx()
 			if ctx == nil || ctx.Seeder == nil {
 				return fmt.Errorf("seeder runner not initialized")

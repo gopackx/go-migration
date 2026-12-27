@@ -3,9 +3,11 @@
 package generator
 
 import (
+	"bytes"
 	"embed"
 	"errors"
 	"fmt"
+	"go/token"
 	"math/rand"
 	"os"
 	"path/filepath"
@@ -47,6 +49,29 @@ func validateDescription(kind, description string) error {
 	return nil
 }
 
+// buildConstraintSuffix returns the last word of description if it excludes a
+// file of that name from the build: "test", or an operating system or
+// architecture known to Go. It returns "" for any other word.
+func buildConstraintSuffix(description string) string {
+	last := description[strings.LastIndex(description, "_")+1:]
+	if buildConstraintWords[last] {
+		return last
+	}
+	return ""
+}
+
+// buildConstraintWords are "test" and the names in go/build/syslist.go.
+var buildConstraintWords = func() map[string]bool {
+	words := make(map[string]bool)
+	for _, w := range strings.Fields(`test
+		aix android darwin dragonfly freebsd hurd illumos ios js linux nacl netbsd openbsd plan9 solaris wasip1 windows zos
+		386 amd64 amd64p32 arm arm64 arm64be armbe loong64 mips mips64 mips64le mips64p32 mips64p32le mipsle
+		ppc ppc64 ppc64le riscv riscv64 s390 s390x sparc sparc64 wasm`) {
+		words[w] = true
+	}
+	return words
+}()
+
 // templateData holds the data passed to templates.
 type templateData struct {
 	StructName    string
@@ -81,13 +106,17 @@ func (g *Generator) Migration(description string, opts MigrationOptions) (string
 	if err := validateDescription("migration", description); err != nil {
 		return "", err
 	}
+	if suffix := buildConstraintSuffix(description); suffix != "" {
+		return "", fmt.Errorf("%w: migration name %q ends in %q: Go leaves a file with such a name out of the build, so the migration would never run; use another ending, such as %q",
+			ErrInvalidDescription, description, "_"+suffix, description+"_table")
+	}
 	timestamp := g.nowFunc().Format("2006_01_02_150405")
 	random := fmt.Sprintf("%04d", g.randFunc(10000))
 	filename := fmt.Sprintf("%s_%s_%s.go", timestamp, random, description)
 	migrationName := strings.TrimSuffix(filename, ".go")
 	structName := toStructName(description)
 
-	tmplName := "templates/migration.go.tmpl"
+	tmplName := "migration.go.tmpl"
 	data := templateData{
 		StructName:    structName,
 		MigrationName: migrationName,
@@ -95,21 +124,31 @@ func (g *Generator) Migration(description string, opts MigrationOptions) (string
 	}
 
 	if opts.CreateTable != "" {
-		tmplName = "templates/migration_create.go.tmpl"
+		tmplName = "migration_create.go.tmpl"
 		data.TableName = opts.CreateTable
 	} else if opts.AlterTable != "" {
-		tmplName = "templates/migration_alter.go.tmpl"
+		tmplName = "migration_alter.go.tmpl"
 		data.TableName = opts.AlterTable
 	}
 
-	content, err := templateFS.ReadFile(tmplName)
+	return g.write(tmplName, filename, data)
+}
+
+// write renders a template to a new file in the output directory and returns
+// its path. An existing file is never overwritten: it may hold the user's code.
+func (g *Generator) write(tmplName, filename string, data templateData) (string, error) {
+	content, err := templateFS.ReadFile("templates/" + tmplName)
 	if err != nil {
 		return "", fmt.Errorf("read template %s: %w", tmplName, err)
 	}
 
-	tmpl, err := template.New(filepath.Base(tmplName)).Parse(string(content))
+	tmpl, err := template.New(tmplName).Parse(string(content))
 	if err != nil {
 		return "", fmt.Errorf("parse template %s: %w", tmplName, err)
+	}
+	var buf bytes.Buffer
+	if err := tmpl.Execute(&buf, data); err != nil {
+		return "", fmt.Errorf("execute template %s: %w", tmplName, err)
 	}
 
 	outPath := filepath.Join(g.outputDir, filename)
@@ -117,16 +156,20 @@ func (g *Generator) Migration(description string, opts MigrationOptions) (string
 		return "", fmt.Errorf("create output dir: %w", err)
 	}
 
-	f, err := os.Create(outPath)
+	f, err := os.OpenFile(outPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if errors.Is(err, os.ErrExist) {
+		return "", fmt.Errorf("%s was not overwritten; choose another name or delete it first: %w", outPath, os.ErrExist)
+	}
 	if err != nil {
 		return "", fmt.Errorf("create file %s: %w", outPath, err)
 	}
-	defer f.Close()
-
-	if err := tmpl.Execute(f, data); err != nil {
-		return "", fmt.Errorf("execute template: %w", err)
+	_, err = f.Write(buf.Bytes())
+	if cerr := f.Close(); err == nil {
+		err = cerr
 	}
-
+	if err != nil {
+		return "", fmt.Errorf("write file %s: %w", outPath, err)
+	}
 	return outPath, nil
 }
 
@@ -136,37 +179,11 @@ func (g *Generator) Seeder(description string) (string, error) {
 	if err := validateDescription("seeder", description); err != nil {
 		return "", err
 	}
-	filename := fmt.Sprintf("%s_seeder.go", description)
-	structName := toStructName(description)
-
-	content, err := templateFS.ReadFile("templates/seeder.go.tmpl")
-	if err != nil {
-		return "", fmt.Errorf("read seeder template: %w", err)
+	data := templateData{
+		StructName:  toStructName(description),
+		PackageName: packageNameForDir(g.outputDir, "seeders"),
 	}
-
-	tmpl, err := template.New("seeder.go.tmpl").Parse(string(content))
-	if err != nil {
-		return "", fmt.Errorf("parse seeder template: %w", err)
-	}
-
-	data := templateData{StructName: structName, PackageName: packageNameForDir(g.outputDir, "seeders")}
-
-	outPath := filepath.Join(g.outputDir, filename)
-	if err := os.MkdirAll(g.outputDir, 0o755); err != nil {
-		return "", fmt.Errorf("create output dir: %w", err)
-	}
-
-	f, err := os.Create(outPath)
-	if err != nil {
-		return "", fmt.Errorf("create file %s: %w", outPath, err)
-	}
-	defer f.Close()
-
-	if err := tmpl.Execute(f, data); err != nil {
-		return "", fmt.Errorf("execute template: %w", err)
-	}
-
-	return outPath, nil
+	return g.write("seeder.go.tmpl", description+"_seeder.go", data)
 }
 
 // Factory generates a factory file and returns the full filepath.
@@ -175,45 +192,19 @@ func (g *Generator) Factory(description string) (string, error) {
 	if err := validateDescription("factory", description); err != nil {
 		return "", err
 	}
-	filename := fmt.Sprintf("%s_factory.go", description)
-	structName := toStructName(description)
-
-	content, err := templateFS.ReadFile("templates/factory.go.tmpl")
-	if err != nil {
-		return "", fmt.Errorf("read factory template: %w", err)
+	data := templateData{
+		StructName:  toStructName(description),
+		PackageName: packageNameForDir(g.outputDir, "factories"),
 	}
-
-	tmpl, err := template.New("factory.go.tmpl").Parse(string(content))
-	if err != nil {
-		return "", fmt.Errorf("parse factory template: %w", err)
-	}
-
-	data := templateData{StructName: structName, PackageName: packageNameForDir(g.outputDir, "factories")}
-
-	outPath := filepath.Join(g.outputDir, filename)
-	if err := os.MkdirAll(g.outputDir, 0o755); err != nil {
-		return "", fmt.Errorf("create output dir: %w", err)
-	}
-
-	f, err := os.Create(outPath)
-	if err != nil {
-		return "", fmt.Errorf("create file %s: %w", outPath, err)
-	}
-	defer f.Close()
-
-	if err := tmpl.Execute(f, data); err != nil {
-		return "", fmt.Errorf("execute template: %w", err)
-	}
-
-	return outPath, nil
+	return g.write("factory.go.tmpl", description+"_factory.go", data)
 }
 
 // packageNameForDir derives a Go package name from the output directory's
 // base name, so a folder configured as "db/schema" yields "package schema"
 // instead of a hardcoded name that would not compile. Separators such as
 // hyphens, dots, and spaces are stripped ("db-migrations" -> "dbmigrations").
-// If the base name does not yield a valid Go identifier (empty, or starting
-// with a digit — e.g. the numbered temp dirs used in tests), fallback is used.
+// If the base name does not yield a valid Go identifier (empty, a keyword, or
+// starting with a digit — e.g. the numbered temp dirs used in tests), fallback is used.
 func packageNameForDir(dir, fallback string) string {
 	base := filepath.Base(filepath.Clean(dir))
 	var b strings.Builder
@@ -223,7 +214,7 @@ func packageNameForDir(dir, fallback string) string {
 		}
 	}
 	name := b.String()
-	if name == "" || unicode.IsDigit(rune(name[0])) {
+	if name == "" || unicode.IsDigit(rune(name[0])) || token.IsKeyword(name) {
 		return fallback
 	}
 	return name

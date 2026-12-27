@@ -12,8 +12,9 @@ import (
 func RegisterMakeSeederCommand(register func(name, desc string, handler func(args []string, flags *flag.FlagSet) error, setupFlags func(fs *flag.FlagSet)), getCtx func() *CommandContext, out io.Writer) {
 	register("make:seeder", "Generate a new seeder file",
 		func(args []string, flags *flag.FlagSet) error {
-			if len(args) < 1 {
-				return fmt.Errorf("requires exactly 1 arg(s), only received 0")
+			name, err := oneArg(args)
+			if err != nil {
+				return err
 			}
 
 			ctx := getCtx()
@@ -21,7 +22,7 @@ func RegisterMakeSeederCommand(register func(name, desc string, handler func(arg
 				return fmt.Errorf("generator not initialized")
 			}
 
-			path, err := ctx.Generator.Seeder(args[0])
+			path, err := ctx.Generator.Seeder(name)
 			if err != nil {
 				return err
 			}

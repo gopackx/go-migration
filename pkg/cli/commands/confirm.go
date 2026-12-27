@@ -15,7 +15,10 @@ func confirm(in io.Reader, out io.Writer, message string) (bool, error) {
 
 	reader := bufio.NewReader(in)
 	line, err := reader.ReadString('\n')
-	if err != nil {
+	if err == io.EOF && line == "" {
+		return false, fmt.Errorf("no answer: the input is not interactive; use --force to run without confirmation")
+	}
+	if err != nil && err != io.EOF {
 		return false, err
 	}
 
