@@ -185,7 +185,10 @@ func LoadFromEnv() (*Config, error) {
 	}
 
 	// Top-level settings
-	cfg.DefaultConn = getEnv("GOMIGRATE_DEFAULT_CONNECTION", "default")
+	cfg.DefaultConn = getEnv("GOMIGRATE_DEFAULT_CONNECTION", "")
+	if cfg.DefaultConn == "" {
+		cfg.DefaultConn = "default"
+	}
 	cfg.MigrationTable = getEnv("GOMIGRATE_MIGRATION_TABLE", "")
 	cfg.MigrationDir = getEnv("GOMIGRATE_MIGRATION_DIR", "")
 	cfg.SeederDir = getEnv("GOMIGRATE_SEEDER_DIR", "")

@@ -11,7 +11,8 @@ type Faker interface {
 	FirstName() string
 	// LastName returns a random last name.
 	LastName() string
-	// Email returns a random email address.
+	// Email returns a random email address, such as
+	// "alice.smith048213@example.com".
 	Email() string
 	// Phone returns a random phone number string.
 	Phone() string

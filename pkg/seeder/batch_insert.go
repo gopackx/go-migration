@@ -42,8 +42,18 @@ func (d Dialect) quoteIdent(name string) string {
 	}
 }
 
+// maxParams returns the largest number of bind parameters the database accepts
+// in one statement.
+func (d Dialect) maxParams() int {
+	if d == DialectSQLite {
+		return 32766
+	}
+	return 65535
+}
+
 // CreateMany inserts records into the specified table using multi-row INSERT
-// statements, each containing at most chunkSize rows. Records are provided as
+// statements, each containing at most chunkSize rows, or fewer when the values
+// of chunkSize rows are more than the database accepts in one statement. Records are provided as
 // []map[string]any where keys are column names and values are column values.
 //
 // Column names are derived from the first record and sorted for deterministic
@@ -77,6 +87,12 @@ func CreateManyWithDialect(db *sql.DB, table string, records []map[string]any, c
 		columns = append(columns, col)
 	}
 	sort.Strings(columns)
+	if len(columns) == 0 {
+		return fmt.Errorf("record 0 has no columns")
+	}
+	if max := dialect.maxParams() / len(columns); chunkSize > max && max > 0 {
+		chunkSize = max
+	}
 
 	// Validate that all records have the same keys as the first record.
 	if err := validateRecordKeys(columns, records); err != nil {

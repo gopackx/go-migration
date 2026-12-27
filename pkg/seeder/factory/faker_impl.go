@@ -4,6 +4,7 @@ import (
 	cryptorand "crypto/rand"
 	"encoding/binary"
 	"fmt"
+	"math"
 	mathrand "math/rand"
 	randv2 "math/rand/v2"
 	"strings"
@@ -109,11 +110,13 @@ func (f *DefaultFaker) LastName() string {
 	return f.pick(lastNames)
 }
 
+// Email includes a random number, because the names and domains alone give so
+// few addresses that a unique column would reject one within some dozens of rows.
 func (f *DefaultFaker) Email() string {
 	first := strings.ToLower(f.FirstName())
 	last := strings.ToLower(f.LastName())
 	domain := f.pick(emailDomains)
-	return fmt.Sprintf("%s.%s@%s", first, last, domain)
+	return fmt.Sprintf("%s.%s%06d@%s", first, last, f.rng.Intn(1_000_000), domain)
 }
 
 func (f *DefaultFaker) Phone() string {
@@ -190,7 +193,16 @@ func (f *DefaultFaker) IntBetween(min, max int) int {
 	if min >= max {
 		return min
 	}
-	return min + f.rng.Intn(max-min+1)
+	// The number of values can exceed the largest int.
+	n := uint64(max) - uint64(min) + 1
+	if n > 0 && n <= math.MaxInt {
+		return min + f.rng.Intn(int(n))
+	}
+	for {
+		if v := f.rng.Uint64(); n == 0 || v < n {
+			return int(uint64(min) + v)
+		}
+	}
 }
 
 func (f *DefaultFaker) Float64Between(min, max float64) float64 {
@@ -216,7 +228,12 @@ func (f *DefaultFaker) DateBetween(start, end time.Time) time.Time {
 		return start
 	}
 	delta := end.Unix() - start.Unix()
-	return start.Add(time.Duration(f.rng.Int63n(delta)) * time.Second)
+	if delta == 0 {
+		return start // less than a second apart
+	}
+	// Not start.Add: a time.Duration holds no more than 292 years.
+	sec := start.Unix() + f.rng.Int63n(delta)
+	return time.Unix(sec, int64(start.Nanosecond())).In(start.Location())
 }
 
 func (f *DefaultFaker) Pick(items []string) string {

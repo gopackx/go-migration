@@ -92,7 +92,7 @@ func (m *Manager) Connection(name string) (*sql.DB, error) {
 
 	db, err := driver.Open(config)
 	if err != nil {
-		return nil, fmt.Errorf("connection %q: %w: %v", name, ErrConnectionFailed, err)
+		return nil, fmt.Errorf("connection %q: %w: %w", name, ErrConnectionFailed, err)
 	}
 
 	// Apply pool configuration on top of whatever the driver set.

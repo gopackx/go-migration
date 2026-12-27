@@ -3,6 +3,7 @@ package drivers
 import (
 	"database/sql"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/gopackx/go-migration/pkg/database"
@@ -48,7 +49,13 @@ func (d *SQLiteDriver) buildDSN(config database.ConnectionConfig) string {
 		for key, val := range config.Options {
 			params = append(params, fmt.Sprintf("%s=%s", key, val))
 		}
-		dsn += "?" + strings.Join(params, "&")
+		// Sort for a deterministic DSN (map iteration order is random).
+		sort.Strings(params)
+		sep := "?"
+		if strings.Contains(dsn, "?") {
+			sep = "&" // the path has parameters of its own
+		}
+		dsn += sep + strings.Join(params, "&")
 	}
 
 	return dsn

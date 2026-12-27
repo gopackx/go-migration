@@ -54,10 +54,6 @@ func NewRunner(registry *Registry, db *sql.DB, logger Logger, opts ...RunnerOpti
 // If any seeder fails, execution stops and the error is returned.
 func (r *Runner) RunAll() error {
 	all := r.registry.GetAll()
-	if len(all) == 0 {
-		return nil
-	}
-
 	names := make([]string, 0, len(all))
 	for name := range all {
 		names = append(names, name)
@@ -68,6 +64,11 @@ func (r *Runner) RunAll() error {
 // runWithDependencies executes the named seeders and their transitive
 // dependencies, each one once, in dependency-resolved order.
 func (r *Runner) runWithDependencies(names []string) error {
+	if len(names) == 0 {
+		r.logInfo("No seeders to run")
+		return nil
+	}
+
 	all := r.registry.GetAll()
 	order, err := resolveOrder(all, names)
 	if err != nil {
@@ -147,6 +148,7 @@ func (r *Runner) Truncate(table string) error {
 	if err != nil {
 		return fmt.Errorf("truncate table %q: %w", table, err)
 	}
+	r.logInfo("Table %s truncated", table)
 	return nil
 }
 
@@ -179,8 +181,9 @@ func resolveOrder(all map[string]Seeder, names []string) ([]string, error) {
 		}
 
 		if ds, ok := s.(DependentSeeder); ok {
-			deps := ds.DependsOn()
-			// Sort dependencies for deterministic order
+			// Sort a copy of the dependencies for a deterministic order; the
+			// slice belongs to the seeder.
+			deps := append([]string(nil), ds.DependsOn()...)
 			sort.Strings(deps)
 			for _, dep := range deps {
 				if err := visit(dep); err != nil {
