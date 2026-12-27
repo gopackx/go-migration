@@ -19,9 +19,6 @@ type MigrationStatus struct {
 	AppliedAt *time.Time
 }
 
-// Migrator is the top-level orchestrator that wires together the Registry,
-// Runner, Tracker, BatchManager, and HookManager to execute migration
-// lifecycle operations.
 // ProgressEvent describes the completion of a single migration during
 // an Up, Rollback, or Reset operation.
 type ProgressEvent struct {
@@ -35,6 +32,9 @@ type ProgressEvent struct {
 // ProgressFunc is a callback invoked after each migration completes.
 type ProgressFunc func(event ProgressEvent)
 
+// Migrator is the top-level orchestrator that wires together the Registry,
+// Runner, Tracker, BatchManager, and HookManager to execute migration
+// lifecycle operations.
 type Migrator struct {
 	db           *sql.DB
 	tableName    string
@@ -96,9 +96,13 @@ func WithProgress(fn ProgressFunc) Option {
 }
 
 // WithDryRun enables dry-run mode: SQL statements are written to w
-// instead of being executed against the database.
+// instead of being executed against the database. The before and after hooks
+// do not run, because no migration does. A nil w discards the output.
 func WithDryRun(w io.Writer) Option {
 	return func(m *Migrator) {
+		if w == nil {
+			w = io.Discard
+		}
 		m.dryRun = true
 		m.dryRunWriter = w
 	}
@@ -129,7 +133,7 @@ func New(db *sql.DB, opts ...Option) *Migrator {
 	m.runner = NewRunner(db, m.grammar, m.logger)
 
 	// Propagate dry-run settings to the runner.
-	if m.dryRun && m.dryRunWriter != nil {
+	if m.dryRun {
 		m.runner.SetDryRun(m.dryRunWriter)
 	}
 
@@ -153,7 +157,8 @@ func (m *Migrator) AutoDiscover() error {
 	return nil
 }
 
-// BeforeMigrate registers a before-migration hook.
+// BeforeMigrate registers a before-migration hook. Hooks do not run in dry-run
+// mode.
 func (m *Migrator) BeforeMigrate(fn HookFunc) {
 	m.hooks.RegisterBefore(fn)
 }
@@ -221,8 +226,8 @@ func (m *Migrator) up(fromScratch bool) error {
 
 	total := len(pending)
 	for i, p := range pending {
-		if err := m.hooks.RunBefore(p.Name, "up"); err != nil {
-			return fmt.Errorf("before hook for %q: %w", p.Name, err)
+		if err := m.runBeforeHooks(p.Name, "up"); err != nil {
+			return err
 		}
 
 		start := time.Now()
@@ -262,9 +267,14 @@ func (m *Migrator) up(fromScratch bool) error {
 
 // Rollback rolls back migrations.
 // If steps == 0, rolls back the last batch.
-// If steps > 0, rolls back the last N individual migrations.
+// If steps > 0, rolls back the last N individual migrations: those of the last
+// batch first, then those of the batch before it, and so on.
+// A negative steps is an error.
 // The migration lock is held for the whole operation.
 func (m *Migrator) Rollback(steps int) error {
+	if steps < 0 {
+		return fmt.Errorf("rollback: steps must be 0 (the last batch) or more, got %d", steps)
+	}
 	return m.withLock(func() error { return m.rollback(steps) })
 }
 
@@ -285,51 +295,11 @@ func (m *Migrator) rollback(steps int) error {
 		return err
 	}
 
-	if len(records) == 0 {
-		return nil
-	}
-
-	// GetLastBatch returns in ascending order; we need reverse timestamp order.
-	// GetLastNMigrations already returns in reverse order.
-	if steps == 0 {
-		reverseRecords(records)
-	}
-
-	total := len(records)
-	for i, rec := range records {
-		migration, err := m.registry.Get(rec.Name)
-		if err != nil {
-			return err
-		}
-
-		if err := m.hooks.RunBefore(rec.Name, "down"); err != nil {
-			return fmt.Errorf("before hook for %q: %w", rec.Name, err)
-		}
-
-		start := time.Now()
-
-		if err := m.runDown(migration, rec.Name); err != nil {
-			return err
-		}
-
-		duration := time.Since(start)
-		m.runAfterHooks(rec.Name, "down", duration)
-
-		if m.progressFn != nil {
-			m.progressFn(ProgressEvent{
-				Name:      rec.Name,
-				Index:     i,
-				Total:     total,
-				Duration:  duration,
-				Direction: "down",
-			})
-		}
-	}
-
-	return nil
+	return m.runDowns(records)
 }
 
-// Reset rolls back all applied migrations in reverse order.
+// Reset rolls back all applied migrations in the reverse of the order in which
+// they were applied: the last batch first, then the batch before it, and so on.
 // The migration lock is held for the whole operation.
 func (m *Migrator) Reset() error {
 	return m.withLock(m.reset)
@@ -345,23 +315,33 @@ func (m *Migrator) reset() error {
 		return err
 	}
 
-	// Reverse to execute Down() in reverse timestamp order.
-	reverseRecords(applied)
+	return m.runDowns(applied)
+}
 
-	total := len(applied)
-	for i, rec := range applied {
+// runDowns rolls back the given migrations, the most recently applied one
+// first. It looks all of them up before it changes anything, so that a
+// migration that is not registered does not stop the rollback halfway.
+func (m *Migrator) runDowns(records []MigrationRecord) error {
+	sortForRollback(records)
+
+	migrations := make([]Migration, len(records))
+	for i, rec := range records {
 		migration, err := m.registry.Get(rec.Name)
 		if err != nil {
 			return err
 		}
+		migrations[i] = migration
+	}
 
-		if err := m.hooks.RunBefore(rec.Name, "down"); err != nil {
-			return fmt.Errorf("before hook for %q: %w", rec.Name, err)
+	total := len(records)
+	for i, rec := range records {
+		if err := m.runBeforeHooks(rec.Name, "down"); err != nil {
+			return err
 		}
 
 		start := time.Now()
 
-		if err := m.runDown(migration, rec.Name); err != nil {
+		if err := m.runDown(migrations[i], rec.Name); err != nil {
 			return err
 		}
 
@@ -382,8 +362,22 @@ func (m *Migrator) reset() error {
 	return nil
 }
 
+// runBeforeHooks runs the before hooks; an error stops the operation.
+func (m *Migrator) runBeforeHooks(name, direction string) error {
+	if m.dryRun {
+		return nil
+	}
+	if err := m.hooks.RunBefore(name, direction); err != nil {
+		return fmt.Errorf("before hook for %q: %w", name, err)
+	}
+	return nil
+}
+
 // runAfterHooks runs the after hooks and logs their errors.
 func (m *Migrator) runAfterHooks(name, direction string, duration time.Duration) {
+	if m.dryRun {
+		return
+	}
 	if err := m.hooks.RunAfter(name, direction, duration); err != nil && m.logger != nil {
 		m.logger.Error("after hook for %q (%s): %v", name, direction, err)
 	}
@@ -444,7 +438,7 @@ func (m *Migrator) Refresh() error {
 	})
 }
 
-// Fresh drops all tables and then runs all migrations up.
+// Fresh drops all tables and views and then runs all migrations up.
 // Requires a grammar to be configured via WithGrammar.
 //
 // The table list is read with the grammar's CompileListTables query and the
@@ -472,8 +466,10 @@ func (m *Migrator) Fresh() error {
 		// A schema-qualified tracking table ("app.migrations") lives outside
 		// the default schema that dropAllTables clears, so it would survive
 		// with its rows and Up would find nothing pending. Drop it as well.
-		if !m.dryRun && m.tracker.isQualified() {
-			if err := m.tracker.dropTable(m.db); err != nil {
+		if m.tracker.isQualified() {
+			if m.dryRun {
+				fmt.Fprintf(m.dryRunWriter, "%s;\n", m.tracker.dropTableSQL())
+			} else if err := m.tracker.dropTable(m.db); err != nil {
 				return err
 			}
 		}
@@ -484,7 +480,15 @@ func (m *Migrator) Fresh() error {
 	})
 }
 
-// dropAllTables lists and drops every table on one dedicated connection. The
+// viewGrammar is implemented by the grammars whose CompileDropAllTables does
+// not drop the views (MySQL and SQLite).
+type viewGrammar interface {
+	CompileListViews() string
+	CompileDropView(view string) string
+}
+
+// dropAllTables lists and drops every table and view on one dedicated
+// connection. The
 // connection is released before returning so that a pool limited to a single
 // open connection (MaxOpenConns=1, common for SQLite) does not deadlock in Up.
 // Once any drop statement has run, the physical connection is discarded rather
@@ -510,6 +514,20 @@ func (m *Migrator) dropAllTables() error {
 	}
 
 	stmts := m.grammar.CompileDropAllTables(tables)
+
+	// Drop the views first; otherwise the migration that creates one would fail
+	// because it already exists.
+	if g, ok := m.grammar.(viewGrammar); ok {
+		views, err := listTables(ctx, conn, g.CompileListViews())
+		if err != nil {
+			return fmt.Errorf("drop all tables: list views: %w", err)
+		}
+		drops := make([]string, 0, len(views)+len(stmts))
+		for _, view := range views {
+			drops = append(drops, g.CompileDropView(view))
+		}
+		stmts = append(drops, stmts...)
+	}
 
 	if m.dryRun {
 		fmt.Fprintln(m.dryRunWriter, "-- Fresh: drop all tables")
@@ -540,7 +558,8 @@ func discardConn(conn *sql.Conn) {
 	_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 }
 
-// listTables runs the grammar's list-tables query and returns the names.
+// listTables runs a query of the grammar that lists tables or views, and
+// returns the names.
 func listTables(ctx context.Context, conn *sql.Conn, query string) ([]string, error) {
 	rows, err := conn.QueryContext(ctx, query)
 	if err != nil {
@@ -602,11 +621,4 @@ func (m *Migrator) Status() ([]MigrationStatus, error) {
 	}
 
 	return statuses, nil
-}
-
-// reverseRecords reverses a slice of MigrationRecord in place.
-func reverseRecords(records []MigrationRecord) {
-	for i, j := 0, len(records)-1; i < j; i, j = i+1, j-1 {
-		records[i], records[j] = records[j], records[i]
-	}
 }

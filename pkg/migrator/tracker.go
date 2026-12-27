@@ -96,11 +96,15 @@ func (t *Tracker) isQualified() bool {
 // schema-qualified tracking table, which the grammar's drop-all statements
 // (limited to the default schema) do not reach.
 func (t *Tracker) dropTable(ex schema.Executor) error {
-	query := "DROP TABLE IF EXISTS " + t.quotedTable()
-	if _, err := ex.Exec(query); err != nil {
+	if _, err := ex.Exec(t.dropTableSQL()); err != nil {
 		return fmt.Errorf("drop tracking table %q: %w: %w", t.tableName, ErrTrackingTable, err)
 	}
 	return nil
+}
+
+// dropTableSQL returns the statement run by dropTable.
+func (t *Tracker) dropTableSQL() string {
+	return "DROP TABLE IF EXISTS " + t.quotedTable()
 }
 
 // GetApplied returns all migration records in timestamp order, the order in

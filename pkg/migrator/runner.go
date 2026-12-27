@@ -133,6 +133,10 @@ func (r *Runner) executeInTransaction(m Migration, direction string, name string
 	if err != nil {
 		return fmt.Errorf("begin transaction: %w", err)
 	}
+	// End the transaction if the migration panics; otherwise its connection,
+	// and the locks it holds, would never be released. After a Commit or a
+	// Rollback this does nothing.
+	defer func() { _ = tx.Rollback() }()
 
 	recorder := schema.NewRecordingExecutor(tx)
 	builder := schema.NewBuilder(recorder, r.grammar)

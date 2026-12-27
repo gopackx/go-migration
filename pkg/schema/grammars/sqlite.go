@@ -21,6 +21,9 @@ func (g *SQLiteGrammar) CompileCreate(bp *schema.Blueprint) ([]string, error) {
 	if len(columns) == 0 {
 		return nil, fmt.Errorf("table %q: no columns defined", bp.Table())
 	}
+	if err := checkForeignKeys(bp); err != nil {
+		return nil, err
+	}
 
 	var parts []string
 
@@ -90,6 +93,10 @@ func (g *SQLiteGrammar) compileIndexes(bp *schema.Blueprint) ([]string, error) {
 // dropped, at all: for those an error is returned, before anything has been
 // executed.
 func (g *SQLiteGrammar) CompileAlter(bp *schema.Blueprint) ([]string, error) {
+	if err := checkForeignKeys(bp); err != nil {
+		return nil, err
+	}
+
 	var stmts []string
 	table := quote(bp.Table())
 
@@ -99,11 +106,10 @@ func (g *SQLiteGrammar) CompileAlter(bp *schema.Blueprint) ([]string, error) {
 		foreignKeys[fk.Column] = append(foreignKeys[fk.Column], fk)
 	}
 
-	// Add new columns
 	var uniqueIndexes []string
-	for _, col := range bp.Columns() {
+	addColumn := func(col schema.ColumnDefinition) error {
 		if col.IsPrimary {
-			return nil, fmt.Errorf("column %q: SQLite cannot add a primary key to an existing table", col.Name)
+			return fmt.Errorf("column %q: SQLite cannot add a primary key to an existing table", col.Name)
 		}
 		if col.IsUnique {
 			// SQLite cannot add a UNIQUE column; add an index instead, named
@@ -115,19 +121,21 @@ func (g *SQLiteGrammar) CompileAlter(bp *schema.Blueprint) ([]string, error) {
 		}
 		colSQL, err := g.compileColumnDef(col)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		for _, fk := range foreignKeys[col.Name] {
 			colSQL += fmt.Sprintf(" CONSTRAINT %s %s", quote(fk.Name), g.compileReferences(fk))
 		}
 		delete(foreignKeys, col.Name)
 		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s", table, colSQL))
+		return nil
 	}
 
-	// What is left is on an existing column.
-	for _, fk := range bp.ForeignKeys() {
-		if _, left := foreignKeys[fk.Column]; left {
-			return nil, fmt.Errorf("foreign key %q: SQLite cannot add a foreign key to the existing column %q, only to a column added in the same Alter", fk.Name, fk.Column)
+	// Add new columns
+	before, after := bp.AlterColumns()
+	for _, col := range before {
+		if err := addColumn(col); err != nil {
+			return nil, err
 		}
 	}
 
@@ -142,6 +150,20 @@ func (g *SQLiteGrammar) CompileAlter(bp *schema.Blueprint) ([]string, error) {
 			stmts = append(stmts, fmt.Sprintf("DROP INDEX %s", quote(cmd.Name)))
 		case schema.CommandDropForeign:
 			return nil, fmt.Errorf("foreign key %q: SQLite cannot drop a foreign key; recreate the table without it", cmd.Name)
+		}
+	}
+
+	// Add the columns that take the name of one dropped or renamed above
+	for _, col := range after {
+		if err := addColumn(col); err != nil {
+			return nil, err
+		}
+	}
+
+	// The foreign keys that are left are on an existing column.
+	for _, fk := range bp.ForeignKeys() {
+		if _, left := foreignKeys[fk.Column]; left {
+			return nil, fmt.Errorf("foreign key %q: SQLite cannot add a foreign key to the existing column %q, only to a column added in the same Alter", fk.Name, fk.Column)
 		}
 	}
 
@@ -199,7 +221,17 @@ func (g *SQLiteGrammar) CompileHasColumn(table, column string) string {
 // CompileListTables generates a query listing all user tables (excluding
 // SQLite's internal sqlite_* tables).
 func (g *SQLiteGrammar) CompileListTables() string {
-	return "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+	return `SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite\_%' ESCAPE '\'`
+}
+
+// CompileListViews generates a query listing all views.
+func (g *SQLiteGrammar) CompileListViews() string {
+	return "SELECT name FROM sqlite_master WHERE type='view'"
+}
+
+// CompileDropView generates a DROP VIEW IF EXISTS statement.
+func (g *SQLiteGrammar) CompileDropView(view string) string {
+	return fmt.Sprintf("DROP VIEW IF EXISTS %s", quote(view))
 }
 
 // CompileDropAllTables generates statements to drop every given table.
@@ -255,12 +287,7 @@ func (g *SQLiteGrammar) CompileColumnType(col schema.ColumnDefinition) (string, 
 		return "TEXT", nil
 	case schema.TypeText:
 		return "TEXT", nil
-	case schema.TypeInteger:
-		if col.IsAutoIncrement && col.IsPrimary {
-			return "INTEGER PRIMARY KEY AUTOINCREMENT", nil
-		}
-		return "INTEGER", nil
-	case schema.TypeBigInteger:
+	case schema.TypeInteger, schema.TypeBigInteger, schema.TypeSmallInt, schema.TypeTinyInt:
 		if col.IsAutoIncrement && col.IsPrimary {
 			return "INTEGER PRIMARY KEY AUTOINCREMENT", nil
 		}
@@ -296,10 +323,6 @@ func (g *SQLiteGrammar) CompileColumnType(col schema.ColumnDefinition) (string, 
 		return "TEXT", nil
 	case schema.TypeMediumText:
 		return "TEXT", nil
-	case schema.TypeTinyInt:
-		return "INTEGER", nil
-	case schema.TypeSmallInt:
-		return "INTEGER", nil
 	default:
 		return "", fmt.Errorf("column %q: type %q: %w", col.Name, col.Type.String(), ErrUnsupportedType)
 	}
@@ -308,8 +331,7 @@ func (g *SQLiteGrammar) CompileColumnType(col schema.ColumnDefinition) (string, 
 // isInlineAutoIncrementPK returns true if the column is an auto-increment
 // integer primary key, which SQLite handles inline (INTEGER PRIMARY KEY AUTOINCREMENT).
 func (g *SQLiteGrammar) isInlineAutoIncrementPK(col schema.ColumnDefinition) bool {
-	return col.IsPrimary && col.IsAutoIncrement &&
-		(col.Type == schema.TypeInteger || col.Type == schema.TypeBigInteger)
+	return col.IsPrimary && col.IsAutoIncrement && isInteger(col.Type)
 }
 
 // compileColumnDef compiles a single column definition into SQL.
@@ -335,7 +357,7 @@ func (g *SQLiteGrammar) compileColumnDef(col schema.ColumnDefinition) (string, e
 	}
 
 	if col.DefaultValue != nil {
-		sb.WriteString(fmt.Sprintf(" DEFAULT %s", formatDefault(col.DefaultValue)))
+		sb.WriteString(fmt.Sprintf(" DEFAULT %s", sqliteLiterals.defaultValue(col)))
 	}
 
 	if col.IsUnique {

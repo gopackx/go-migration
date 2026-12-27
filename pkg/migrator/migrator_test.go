@@ -481,11 +481,14 @@ func TestFresh_MySQLGrammar(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT GET_LOCK(CONCAT(DATABASE(), ':', ?), 0)")).
+	mock.ExpectQuery(regexp.QuoteMeta(g.CompileTryLock(""))).
 		WithArgs("go-migration:migrations").
 		WillReturnRows(sqlmock.NewRows([]string{"lock"}).AddRow(1))
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE'")).
 		WillReturnRows(sqlmock.NewRows([]string{"table_name"}).AddRow("users").AddRow("migrations"))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT table_name FROM information_schema.views WHERE table_schema = DATABASE()")).
+		WillReturnRows(sqlmock.NewRows([]string{"table_name"}).AddRow("active_users"))
+	mock.ExpectExec(regexp.QuoteMeta("DROP VIEW IF EXISTS `active_users`")).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec("^SET FOREIGN_KEY_CHECKS = 0$").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(regexp.QuoteMeta("DROP TABLE IF EXISTS `users`")).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(regexp.QuoteMeta("DROP TABLE IF EXISTS `migrations`")).WillReturnResult(sqlmock.NewResult(0, 0))
@@ -501,7 +504,7 @@ func TestFresh_MySQLGrammar(t *testing.T) {
 		WithArgs("20240101000000_create_users", 1).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectCommit()
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT RELEASE_LOCK(CONCAT(DATABASE(), ':', ?))")).
+	mock.ExpectQuery(regexp.QuoteMeta(g.CompileUnlock(""))).
 		WithArgs("go-migration:migrations").
 		WillReturnRows(sqlmock.NewRows([]string{"release"}).AddRow(1))
 

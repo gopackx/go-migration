@@ -25,6 +25,9 @@ func (g *PostgresGrammar) CompileCreate(bp *schema.Blueprint) ([]string, error) 
 	if len(columns) == 0 {
 		return nil, fmt.Errorf("table %q: no columns defined", bp.Table())
 	}
+	if err := checkForeignKeys(bp); err != nil {
+		return nil, err
+	}
 
 	var parts []string
 
@@ -108,16 +111,27 @@ func primaryKeyColumns(columns []schema.ColumnDefinition) []string {
 
 // CompileAlter generates ALTER TABLE statements from the given Blueprint.
 func (g *PostgresGrammar) CompileAlter(bp *schema.Blueprint) ([]string, error) {
+	if err := checkForeignKeys(bp); err != nil {
+		return nil, err
+	}
+
 	var stmts []string
 	table := quote(bp.Table())
+	addColumns := func(columns []schema.ColumnDefinition) error {
+		for _, col := range columns {
+			colSQL, err := g.compileColumnDef(col)
+			if err != nil {
+				return err
+			}
+			stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s", table, colSQL))
+		}
+		return nil
+	}
 
 	// Add new columns
-	for _, col := range bp.Columns() {
-		colSQL, err := g.compileColumnDef(col)
-		if err != nil {
-			return nil, err
-		}
-		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s", table, colSQL))
+	before, after := bp.AlterColumns()
+	if err := addColumns(before); err != nil {
+		return nil, err
 	}
 
 	// Process commands
@@ -132,6 +146,11 @@ func (g *PostgresGrammar) CompileAlter(bp *schema.Blueprint) ([]string, error) {
 		case schema.CommandDropForeign:
 			stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s", table, quote(cmd.Name)))
 		}
+	}
+
+	// Add the columns that take the name of one dropped or renamed above
+	if err := addColumns(after); err != nil {
+		return nil, err
 	}
 
 	// Add the primary key, after the commands so that the previous primary key
@@ -309,9 +328,10 @@ func (g *PostgresGrammar) CompileColumnType(col schema.ColumnDefinition) (string
 		return "TEXT", nil
 	case schema.TypeMediumText:
 		return "TEXT", nil
-	case schema.TypeTinyInt:
-		return "SMALLINT", nil
-	case schema.TypeSmallInt:
+	case schema.TypeTinyInt, schema.TypeSmallInt:
+		if col.IsAutoIncrement {
+			return "SMALLSERIAL", nil
+		}
 		return "SMALLINT", nil
 	default:
 		return "", fmt.Errorf("column %q: type %q: %w", col.Name, col.Type.String(), ErrUnsupportedType)
@@ -330,15 +350,15 @@ func (g *PostgresGrammar) compileColumnDef(col schema.ColumnDefinition) (string,
 	sb.WriteString(" ")
 	sb.WriteString(colType)
 
-	// For SERIAL/BIGSERIAL, skip NOT NULL (they are implicitly NOT NULL)
-	isSerial := col.IsAutoIncrement && (col.Type == schema.TypeInteger || col.Type == schema.TypeBigInteger)
+	// For the SERIAL types, skip NOT NULL (they are implicitly NOT NULL)
+	isSerial := col.IsAutoIncrement && isInteger(col.Type)
 
 	if !col.IsNullable && !isSerial {
 		sb.WriteString(" NOT NULL")
 	}
 
 	if col.DefaultValue != nil {
-		sb.WriteString(fmt.Sprintf(" DEFAULT %s", formatDefault(col.DefaultValue)))
+		sb.WriteString(fmt.Sprintf(" DEFAULT %s", postgresLiterals.defaultValue(col)))
 	}
 
 	if col.IsUnique {
@@ -384,22 +404,4 @@ func quoteSlice(names []string) []string {
 		quoted[i] = quote(n)
 	}
 	return quoted
-}
-
-// formatDefault formats a default value for PostgreSQL and SQLite; for MySQL
-// use mysqlFormatDefault.
-func formatDefault(value any) string {
-	switch v := value.(type) {
-	case schema.RawExpression:
-		return v.Expression
-	case string:
-		return quoteString(v)
-	case bool:
-		if v {
-			return "TRUE"
-		}
-		return "FALSE"
-	default:
-		return fmt.Sprintf("%v", v)
-	}
 }

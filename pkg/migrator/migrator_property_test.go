@@ -3,6 +3,7 @@ package migrator
 import (
 	"fmt"
 	"reflect"
+	"sort"
 	"testing"
 	"time"
 
@@ -87,6 +88,19 @@ func genAppliedSubset(t *rapid.T, names []string) ([]MigrationRecord, int) {
 		}
 	}
 	return records, maxBatch
+}
+
+// rollbackOrder returns records in the order in which they are rolled back: the
+// last batch first and, within a batch, the last name first.
+func rollbackOrder(records []MigrationRecord) []MigrationRecord {
+	out := append([]MigrationRecord(nil), records...)
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Batch != out[j].Batch {
+			return out[i].Batch > out[j].Batch
+		}
+		return out[i].Name > out[j].Name
+	})
+	return out
 }
 
 // Feature: go-migration, Property 5: Up executes only pending migrations in order
@@ -473,16 +487,12 @@ func TestProperty10_ResetClearsAllApplied(t *testing.T) {
 		// Mock expectations for Reset():
 		// 1. EnsureTable
 		// 2. GetApplied -> appliedRecords (ascending)
-		// 3. For each applied (reversed): Begin, Commit, Remove
+		// 3. For each applied (last batch first, then latest name first):
+		//    Begin, Remove, Commit
 		expectEnsureTable(mock)
 		expectGetApplied(mock, appliedRecords)
 
-		// Reset reverses the applied records
-		reversed := make([]MigrationRecord, len(appliedRecords))
-		copy(reversed, appliedRecords)
-		for i, j := 0, len(reversed)-1; i < j; i, j = i+1, j-1 {
-			reversed[i], reversed[j] = reversed[j], reversed[i]
-		}
+		reversed := rollbackOrder(appliedRecords)
 
 		for _, r := range reversed {
 			expectMigrationTxRemove(mock, r.Name)
@@ -542,12 +552,7 @@ func TestProperty11_RefreshEqualsResetThenUp(t *testing.T) {
 		expectEnsureTable(mock)
 		expectGetApplied(mock, appliedRecords)
 
-		// Reverse applied for Down() calls
-		reversed := make([]MigrationRecord, len(appliedRecords))
-		copy(reversed, appliedRecords)
-		for i, j := 0, len(reversed)-1; i < j; i, j = i+1, j-1 {
-			reversed[i], reversed[j] = reversed[j], reversed[i]
-		}
+		reversed := rollbackOrder(appliedRecords)
 
 		for _, r := range reversed {
 			expectMigrationTxRemove(mock, r.Name)

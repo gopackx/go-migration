@@ -96,7 +96,7 @@ func TestCompileListTables(t *testing.T) {
 	}{
 		{"postgres", NewPostgresGrammar(), []string{"pg_tables", "schemaname = current_schema()"}},
 		{"mysql", NewMySQLGrammar(), []string{"information_schema.tables", "table_schema = DATABASE()", "table_type = 'BASE TABLE'"}},
-		{"sqlite", NewSQLiteGrammar(), []string{"sqlite_master", "type='table'", "NOT LIKE 'sqlite_%'"}},
+		{"sqlite", NewSQLiteGrammar(), []string{"sqlite_master", "type='table'", `NOT LIKE 'sqlite\_%' ESCAPE '\'`}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -250,7 +250,9 @@ func TestCompileLock(t *testing.T) {
 		lock, unlock string
 	}{
 		{"postgres", NewPostgresGrammar(), "SELECT pg_try_advisory_lock(hashtext($1))", "SELECT pg_advisory_unlock(hashtext($1))"},
-		{"mysql", NewMySQLGrammar(), "SELECT GET_LOCK(CONCAT(DATABASE(), ':', ?), 0)", "SELECT RELEASE_LOCK(CONCAT(DATABASE(), ':', ?))"},
+		{"mysql", NewMySQLGrammar(),
+			"SELECT GET_LOCK(IF(CHAR_LENGTH(l.name) > 64, MD5(l.name), l.name), 0) FROM (SELECT CONCAT(DATABASE(), ':', ?) AS name) AS l",
+			"SELECT RELEASE_LOCK(IF(CHAR_LENGTH(l.name) > 64, MD5(l.name), l.name)) FROM (SELECT CONCAT(DATABASE(), ':', ?) AS name) AS l"},
 		{"sqlite", NewSQLiteGrammar(), "", ""},
 	}
 	for _, c := range cases {

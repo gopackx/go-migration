@@ -83,10 +83,10 @@ func TestLock_MySQLIntegerResult(t *testing.T) {
 	defer db.Close()
 	m := New(db, WithGrammar(grammars.NewMySQLGrammar()))
 
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT GET_LOCK(CONCAT(DATABASE(), ':', ?), 0)")).
+	mock.ExpectQuery(regexp.QuoteMeta(grammars.NewMySQLGrammar().CompileTryLock(""))).
 		WithArgs(testLockKey).
 		WillReturnRows(sqlmock.NewRows([]string{"GET_LOCK"}).AddRow(int64(1)))
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT RELEASE_LOCK(CONCAT(DATABASE(), ':', ?))")).
+	mock.ExpectQuery(regexp.QuoteMeta(grammars.NewMySQLGrammar().CompileUnlock(""))).
 		WithArgs(testLockKey).
 		WillReturnRows(sqlmock.NewRows([]string{"RELEASE_LOCK"}).AddRow(int64(1)))
 

@@ -1,6 +1,9 @@
 package migrator
 
-import "fmt"
+import (
+	"fmt"
+	"sort"
+)
 
 // BatchManager provides batch-level operations on top of the Tracker.
 type BatchManager struct {
@@ -39,8 +42,9 @@ func (b *BatchManager) GetLastBatch() ([]MigrationRecord, error) {
 	return records, nil
 }
 
-// GetLastNMigrations returns the last N applied migrations in reverse
-// timestamp order. If fewer than N migrations exist, all are returned.
+// GetLastNMigrations returns the N most recently applied migrations, the most
+// recent first (see sortForRollback). If fewer than N migrations exist, all are
+// returned.
 func (b *BatchManager) GetLastNMigrations(n int) ([]MigrationRecord, error) {
 	if n <= 0 {
 		return nil, nil
@@ -55,10 +59,19 @@ func (b *BatchManager) GetLastNMigrations(n int) ([]MigrationRecord, error) {
 	if n > len(applied) {
 		n = len(applied)
 	}
-	// Reverse the last N entries so they are in reverse timestamp order.
-	result := make([]MigrationRecord, n)
-	for i := 0; i < n; i++ {
-		result[i] = applied[len(applied)-1-i]
-	}
-	return result, nil
+	sortForRollback(applied)
+	return applied[:n], nil
+}
+
+// sortForRollback sorts records in the reverse of the order in which they were
+// applied: the last batch first and, within a batch, the latest timestamp
+// first. The timestamps alone do not tell that order: a migration with an older
+// one, merged late, runs in a later batch than migrations with newer ones.
+func sortForRollback(records []MigrationRecord) {
+	sort.SliceStable(records, func(i, j int) bool {
+		if records[i].Batch != records[j].Batch {
+			return records[i].Batch > records[j].Batch
+		}
+		return compareMigrationNames(records[i].Name, records[j].Name) > 0
+	})
 }
