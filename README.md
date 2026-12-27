@@ -433,6 +433,12 @@ Available commands:
 | `db:seed` | Run seeders (`--class` for a specific seeder, `--tag` to filter) |
 | `db:seed:rollback` | Roll back one seeder (`--class`, seeder must implement `Rollback`) |
 | `db:seed:truncate` | Delete all rows from a table (`--table`) |
+| `version` | Show the go-migration version (also `--version`) |
+
+`version` needs neither a config file nor a database. In your own binary built
+around `app.Run()` it shows the version of the go-migration module in your
+`go.mod`. A plain `go build` from a checkout of this repository shows `dev`, or
+a version derived from the commit with Go 1.24 and later.
 
 The commands that change the database (`migrate`, `migrate:rollback`,
 `migrate:reset`, `migrate:refresh`, `migrate:fresh`, `migrate:install`,

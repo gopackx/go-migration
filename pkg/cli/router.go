@@ -123,6 +123,11 @@ func (r *Router) Run(args []string) error {
 	cmdName := remaining[0]
 	cmdArgs := remaining[1:]
 
+	// --version is another spelling of the version command, if there is one.
+	if _, ok := r.commands["version"]; ok && cmdName == "--version" {
+		cmdName = "version"
+	}
+
 	entry, ok := r.commands[cmdName]
 	if !ok {
 		fmt.Fprintf(r.errOut, "Error: unknown command %q\n\n", cmdName)
@@ -195,6 +200,7 @@ func (r *Router) printHelp() {
 	fmt.Fprintln(r.out)
 	fmt.Fprintln(r.out, "Global Flags:")
 	fmt.Fprintln(r.out, "  --config string   path to configuration file (default \"migration.json\")")
+	fmt.Fprintln(r.out, "  --version         print the go-migration version")
 	fmt.Fprintln(r.out)
 	r.printAvailableCommands()
 	fmt.Fprintln(r.out)

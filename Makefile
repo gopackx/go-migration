@@ -4,7 +4,8 @@ BINARY_NAME := go-migration
 MAIN_PKG    := ./cmd/migrator
 VERSION     ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
 BUILD_DATE  := $(shell date -u '+%Y-%m-%dT%H:%M:%SZ')
-LDFLAGS     := -s -w -X main.Version=$(VERSION) -X main.BuildDate=$(BUILD_DATE)
+APP_PKG     := github.com/gopackx/go-migration/pkg/cli/app
+LDFLAGS     := -s -w -X $(APP_PKG).version=$(VERSION) -X $(APP_PKG).buildDate=$(BUILD_DATE)
 
 .PHONY: build install clean test test-integration
 

@@ -14,8 +14,7 @@ go-migration/
 │
 ├── cmd/
 │   └── migrator/                     # CLI entry point (blank-imports the DB drivers, calls app.Run)
-│       ├── main.go
-│       └── version.go                # Version / BuildDate, set via -ldflags
+│       └── main.go
 │
 ├── pkg/                              # Public API
 │   ├── migrator/                     # Core migration engine
@@ -82,7 +81,8 @@ go-migration/
 │       ├── router.go                 # Command router / help output
 │       ├── context.go                # Shared CLI context
 │       ├── app/
-│       │   └── app.go                # app.Run(): config loading, connections, auto-discovery, command wiring
+│       │   ├── app.go                # app.Run(): config loading, connections, auto-discovery, command wiring
+│       │   └── version.go            # version command; version / buildDate, set via -ldflags
 │       └── commands/                 # One file per command
 │           ├── context.go            # CommandContext passed to handlers (Migrator, Locker, ...)
 │           ├── lock_flags.go         # --lock-timeout / --no-lock flags

@@ -127,6 +127,7 @@ func run() error {
 	errOut := router.ErrOut()
 	in := router.Stdin()
 
+	registerVersionCommand(router)
 	commands.RegisterInitCommand(reg, out, errOut)
 	commands.RegisterMigrateCommand(reg, getCtx, out)
 	commands.RegisterMigrateRollbackCommand(reg, getCtx, out)
