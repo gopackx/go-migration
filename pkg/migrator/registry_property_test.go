@@ -2,7 +2,6 @@ package migrator
 
 import (
 	"errors"
-	"sort"
 	"testing"
 
 	"pgregory.net/rapid"
@@ -124,17 +123,15 @@ func TestProperty2_RegistryMaintainsTimestampOrder(t *testing.T) {
 			t.Errorf("len = %d, want %d", len(all), len(names))
 		}
 
-		// Verify sorted ascending by name
+		// Verify sorted ascending by timestamp
 		for i := 1; i < len(all); i++ {
-			if !(all[i-1].Name < all[i].Name) {
-				t.Errorf("expected %q < %q at positions %d, %d", all[i-1].Name, all[i].Name, i-1, i)
+			if compareMigrationNames(all[i-1].Name, all[i].Name) >= 0 {
+				t.Errorf("expected %q before %q at positions %d, %d", all[i-1].Name, all[i].Name, i-1, i)
 			}
 		}
 
-		// Verify the result matches a standard sort of the input names
-		sorted := make([]string, len(names))
-		copy(sorted, names)
-		sort.Strings(sorted)
+		// Verify the result matches the input names sorted by timestamp
+		sorted := sortedByTimestamp(names)
 		for i, rm := range all {
 			if sorted[i] != rm.Name {
 				t.Errorf("got %v, want %v", rm.Name, sorted[i])

@@ -1,6 +1,9 @@
 package migrator
 
-import "time"
+import (
+	"errors"
+	"time"
+)
 
 // HookFunc is a callback invoked before a migration executes.
 // It receives the migration name and direction ("up" or "down").
@@ -45,12 +48,13 @@ func (h *HookManager) RunBefore(name, direction string) error {
 	return nil
 }
 
-// RunAfter invokes all registered after hooks in order.
-// If any hook returns an error, it is ignored and execution continues.
-// The caller (Migration_Runner) is responsible for logging hook errors.
+// RunAfter invokes all registered after hooks in order. A hook that returns an
+// error does not stop the following ones; the errors are returned together
+// (errors.Join) for the caller to report.
 func (h *HookManager) RunAfter(name, direction string, duration time.Duration) error {
+	var errs []error
 	for _, fn := range h.afterHooks {
-		_ = fn(name, direction, duration)
+		errs = append(errs, fn(name, direction, duration))
 	}
-	return nil
+	return errors.Join(errs...)
 }

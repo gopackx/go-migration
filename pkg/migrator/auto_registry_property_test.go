@@ -1,7 +1,6 @@
 package migrator
 
 import (
-	"sort"
 	"strings"
 	"testing"
 
@@ -10,7 +9,7 @@ import (
 
 // Feature: auto-discovery-migrations, Property 1: Sorted order invariant
 // For any set of valid migration names registered via AutoRegister in any order,
-// GetAutoRegistered() SHALL return them in lexicographic (timestamp) sorted order.
+// GetAutoRegistered() SHALL return them in timestamp order.
 // **Validates: Requirements 1.2, 1.5**
 func TestAutoRegistryProperty1_SortedOrderInvariant(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
@@ -30,15 +29,13 @@ func TestAutoRegistryProperty1_SortedOrderInvariant(t *testing.T) {
 
 		// Verify strictly ascending order
 		for i := 1; i < len(result); i++ {
-			if !(result[i-1].Name < result[i].Name) {
-				t.Errorf("expected %q < %q at positions %d, %d", result[i-1].Name, result[i].Name, i-1, i)
+			if compareMigrationNames(result[i-1].Name, result[i].Name) >= 0 {
+				t.Errorf("expected %q before %q at positions %d, %d", result[i-1].Name, result[i].Name, i-1, i)
 			}
 		}
 
-		// Verify the result matches a standard sort of the input names
-		sorted := make([]string, len(names))
-		copy(sorted, names)
-		sort.Strings(sorted)
+		// Verify the result matches the input names sorted by timestamp
+		sorted := sortedByTimestamp(names)
 		for i, rm := range result {
 			if sorted[i] != rm.Name {
 				t.Errorf("got %v, want %v", rm.Name, sorted[i])

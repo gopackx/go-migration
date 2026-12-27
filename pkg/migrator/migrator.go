@@ -158,7 +158,9 @@ func (m *Migrator) BeforeMigrate(fn HookFunc) {
 	m.hooks.RegisterBefore(fn)
 }
 
-// AfterMigrate registers an after-migration hook.
+// AfterMigrate registers an after-migration hook. The migration has been
+// committed by the time it runs, so an error it returns does not stop the
+// operation; it is written to the logger (see WithLogger).
 func (m *Migrator) AfterMigrate(fn AfterHookFunc) {
 	m.hooks.RegisterAfter(fn)
 }
@@ -171,13 +173,13 @@ func (m *Migrator) Up() error {
 	return m.withLock(func() error { return m.up(false) })
 }
 
-// up runs all pending migrations. afterDropAll is set only by a dry-run
-// Fresh: the tables were (notionally) dropped but still exist, so the
-// tracking table is not consulted, every registered migration is pending and
-// the batch number is 1.
-func (m *Migrator) up(afterDropAll bool) error {
+// up runs all pending migrations. fromScratch is set only by a dry-run Fresh
+// or Refresh: everything was (notionally) dropped or rolled back but the
+// tracking rows still exist, so the tracking table is not consulted, every
+// registered migration is pending and the batch number is 1.
+func (m *Migrator) up(fromScratch bool) error {
 	var applied []MigrationRecord
-	if !afterDropAll {
+	if !fromScratch {
 		if err := m.prepareTrackingTable(); err != nil {
 			return err
 		}
@@ -209,7 +211,7 @@ func (m *Migrator) up(afterDropAll bool) error {
 	}
 
 	batchNumber := 1
-	if !afterDropAll {
+	if !fromScratch {
 		var err error
 		batchNumber, err = m.batch.NextBatchNumber()
 		if err != nil {
@@ -242,7 +244,7 @@ func (m *Migrator) up(afterDropAll bool) error {
 		}
 
 		duration := time.Since(start)
-		_ = m.hooks.RunAfter(p.Name, "up", duration)
+		m.runAfterHooks(p.Name, "up", duration)
 
 		if m.progressFn != nil {
 			m.progressFn(ProgressEvent{
@@ -311,7 +313,7 @@ func (m *Migrator) rollback(steps int) error {
 		}
 
 		duration := time.Since(start)
-		_ = m.hooks.RunAfter(rec.Name, "down", duration)
+		m.runAfterHooks(rec.Name, "down", duration)
 
 		if m.progressFn != nil {
 			m.progressFn(ProgressEvent{
@@ -364,7 +366,7 @@ func (m *Migrator) reset() error {
 		}
 
 		duration := time.Since(start)
-		_ = m.hooks.RunAfter(rec.Name, "down", duration)
+		m.runAfterHooks(rec.Name, "down", duration)
 
 		if m.progressFn != nil {
 			m.progressFn(ProgressEvent{
@@ -378,6 +380,13 @@ func (m *Migrator) reset() error {
 	}
 
 	return nil
+}
+
+// runAfterHooks runs the after hooks and logs their errors.
+func (m *Migrator) runAfterHooks(name, direction string, duration time.Duration) {
+	if err := m.hooks.RunAfter(name, direction, duration); err != nil && m.logger != nil {
+		m.logger.Error("after hook for %q (%s): %v", name, direction, err)
+	}
 }
 
 // prepareTrackingTable makes sure the tracking table can be used. Normally it
@@ -426,7 +435,9 @@ func (m *Migrator) Refresh() error {
 		if err := m.reset(); err != nil {
 			return fmt.Errorf("refresh reset phase: %w", err)
 		}
-		if err := m.up(false); err != nil {
+		// In dry-run nothing was rolled back, so the existing tracking rows
+		// must be ignored: a real reset removes them all.
+		if err := m.up(m.dryRun); err != nil {
 			return fmt.Errorf("refresh up phase: %w", err)
 		}
 		return nil

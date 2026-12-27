@@ -3,6 +3,7 @@ package migrator
 import (
 	"database/sql"
 	"fmt"
+	"sort"
 	"time"
 
 	"github.com/gopackx/go-migration/pkg/schema"
@@ -102,7 +103,8 @@ func (t *Tracker) dropTable(ex schema.Executor) error {
 	return nil
 }
 
-// GetApplied returns all migration records ordered by name ascending.
+// GetApplied returns all migration records in timestamp order, the order in
+// which Up runs migrations.
 func (t *Tracker) GetApplied() ([]MigrationRecord, error) {
 	query := fmt.Sprintf(
 		`SELECT migration, batch, created_at FROM %s ORDER BY migration ASC`,
@@ -118,8 +120,8 @@ func (t *Tracker) GetApplied() ([]MigrationRecord, error) {
 	return scanRecords(rows)
 }
 
-// GetByBatch returns all migration records for the given batch number,
-// ordered by name ascending.
+// GetByBatch returns all migration records for the given batch number in
+// timestamp order.
 func (t *Tracker) GetByBatch(batch int) ([]MigrationRecord, error) {
 	query := fmt.Sprintf(
 		`SELECT migration, batch, created_at FROM %s WHERE batch = %s ORDER BY migration ASC`,
@@ -135,7 +137,9 @@ func (t *Tracker) GetByBatch(batch int) ([]MigrationRecord, error) {
 	return scanRecords(rows)
 }
 
-// scanRecords reads all migration records from rows.
+// scanRecords reads all migration records from rows and sorts them like the
+// Registry does. The ORDER BY of the query is not enough: it depends on the
+// collation, and MySQL's default one sorts "_" before the digits.
 func scanRecords(rows *sql.Rows) ([]MigrationRecord, error) {
 	var records []MigrationRecord
 	for rows.Next() {
@@ -150,6 +154,9 @@ func scanRecords(rows *sql.Rows) ([]MigrationRecord, error) {
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate migration records: %w: %w", ErrTrackingTable, err)
 	}
+	sort.SliceStable(records, func(i, j int) bool {
+		return compareMigrationNames(records[i].Name, records[j].Name) < 0
+	})
 	return records, nil
 }
 

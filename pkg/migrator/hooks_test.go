@@ -136,16 +136,16 @@ func TestRunAfter_SingleHook(t *testing.T) {
 	}
 }
 
-func TestRunAfter_ErrorDoesNotPropagate(t *testing.T) {
+func TestRunAfter_ReturnsHookError(t *testing.T) {
 	hm := NewHookManager()
+	errHook := errors.New("after hook failed")
 
 	hm.RegisterAfter(func(name, direction string, duration time.Duration) error {
-		return errors.New("after hook failed")
+		return errHook
 	})
 
-	err := hm.RunAfter("20240101000000_create_users", "down", time.Second)
-	if err != nil {
-		t.Errorf("RunAfter should return nil even when hooks error")
+	if err := hm.RunAfter("20240101000000_create_users", "down", time.Second); !errors.Is(err, errHook) {
+		t.Errorf("got %v, want the hook's error", err)
 	}
 }
 
@@ -184,10 +184,11 @@ func TestRunAfter_MultipleHooksRunInOrder(t *testing.T) {
 func TestRunAfter_ErrorDoesNotStopSubsequentHooks(t *testing.T) {
 	hm := NewHookManager()
 	var order []int
+	err1, err3 := errors.New("hook 1 error"), errors.New("hook 3 error")
 
 	hm.RegisterAfter(func(name, direction string, duration time.Duration) error {
 		order = append(order, 1)
-		return errors.New("hook 1 error")
+		return err1
 	})
 	hm.RegisterAfter(func(name, direction string, duration time.Duration) error {
 		order = append(order, 2)
@@ -195,12 +196,12 @@ func TestRunAfter_ErrorDoesNotStopSubsequentHooks(t *testing.T) {
 	})
 	hm.RegisterAfter(func(name, direction string, duration time.Duration) error {
 		order = append(order, 3)
-		return errors.New("hook 3 error")
+		return err3
 	})
 
 	err := hm.RunAfter("20240101000000_test", "down", time.Second)
-	if err != nil {
-		t.Errorf("unexpected error: %v", err)
+	if !errors.Is(err, err1) || !errors.Is(err, err3) {
+		t.Errorf("got %v, want both hook errors", err)
 	}
 	expectedAll := []int{1, 2, 3}
 	if len(order) != len(expectedAll) {

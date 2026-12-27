@@ -1,10 +1,11 @@
 package factory
 
 import (
-	"crypto/rand"
+	cryptorand "crypto/rand"
+	"encoding/binary"
 	"fmt"
-	"math/big"
 	mathrand "math/rand"
+	randv2 "math/rand/v2"
 	"strings"
 	"time"
 )
@@ -56,7 +57,10 @@ type DefaultFaker struct {
 	rng *mathrand.Rand
 }
 
-// NewFaker creates a new DefaultFaker with the given seed for reproducibility.
+// NewFaker creates a new DefaultFaker with the given seed for reproducibility:
+// the same seed gives the same values, UUIDs and dates included. Do not use a
+// fixed seed for rows that are added to a table more than once, as the
+// generated keys would repeat.
 func NewFaker(seed int64) *DefaultFaker {
 	return &DefaultFaker{
 		rng: mathrand.New(mathrand.NewSource(seed)),
@@ -67,6 +71,27 @@ func NewFaker(seed int64) *DefaultFaker {
 func NewFakerWithRand(rng *mathrand.Rand) *DefaultFaker {
 	return &DefaultFaker{rng: rng}
 }
+
+// newRandomFaker creates a DefaultFaker that is different every time. It does
+// not go through NewFaker, because math/rand reduces a seed to 31 bits: too few
+// to keep the UUIDs of many factories apart.
+func newRandomFaker() *DefaultFaker {
+	var seed [16]byte
+	if _, err := cryptorand.Read(seed[:]); err != nil {
+		return NewFaker(time.Now().UnixNano())
+	}
+	return NewFakerWithRand(mathrand.New(&pcgSource{randv2.NewPCG(
+		binary.LittleEndian.Uint64(seed[:8]),
+		binary.LittleEndian.Uint64(seed[8:]),
+	)}))
+}
+
+// pcgSource makes a PCG generator, which has a 128-bit seed, usable as a
+// math/rand source.
+type pcgSource struct{ *randv2.PCG }
+
+func (s *pcgSource) Int63() int64    { return int64(s.Uint64() >> 1) }
+func (s *pcgSource) Seed(seed int64) { s.PCG.Seed(uint64(seed), 0) }
 
 func (f *DefaultFaker) pick(pool []string) string {
 	return pool[f.rng.Intn(len(pool))]
@@ -123,16 +148,12 @@ func (f *DefaultFaker) Country() string {
 	return f.pick(countries)
 }
 
-// UUID generates a v4 UUID using crypto/rand for proper randomness.
+// UUID generates a v4 UUID. It comes from the faker's own random source, so it
+// is reproducible with a fixed seed, and not suitable as a secret.
 func (f *DefaultFaker) UUID() string {
 	var uuid [16]byte
-	_, err := rand.Read(uuid[:])
-	if err != nil {
-		// Fallback to math/rand if crypto/rand fails
-		for i := range uuid {
-			uuid[i] = byte(f.rng.Intn(256))
-		}
-	}
+	binary.LittleEndian.PutUint64(uuid[:8], f.rng.Uint64())
+	binary.LittleEndian.PutUint64(uuid[8:], f.rng.Uint64())
 	// Set version 4
 	uuid[6] = (uuid[6] & 0x0f) | 0x40
 	// Set variant bits
@@ -195,13 +216,7 @@ func (f *DefaultFaker) DateBetween(start, end time.Time) time.Time {
 		return start
 	}
 	delta := end.Unix() - start.Unix()
-	n, err := rand.Int(rand.Reader, big.NewInt(delta))
-	if err != nil {
-		// Fallback to math/rand
-		offset := f.rng.Int63n(delta)
-		return start.Add(time.Duration(offset) * time.Second)
-	}
-	return start.Add(time.Duration(n.Int64()) * time.Second)
+	return start.Add(time.Duration(f.rng.Int63n(delta)) * time.Second)
 }
 
 func (f *DefaultFaker) Pick(items []string) string {

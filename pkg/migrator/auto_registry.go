@@ -1,9 +1,6 @@
 package migrator
 
-import (
-	"fmt"
-	"sort"
-)
+import "fmt"
 
 // autoRegistry stores migrations registered via init() functions.
 type autoRegistry struct {
@@ -22,18 +19,11 @@ func AutoRegister(name string, m Migration) {
 	if !namePattern.MatchString(name) {
 		panic(fmt.Sprintf("AutoRegister: migration name %q is invalid (expected YYYYMMDDHHMMSS_description or YYYY_MM_DD_HHMMSS_RRRR_description)", name))
 	}
-	for _, existing := range defaultAutoRegistry.migrations {
-		if existing.Name == name {
-			panic(fmt.Sprintf("AutoRegister: duplicate migration name %q", name))
-		}
+	idx, exists := searchMigration(defaultAutoRegistry.migrations, name)
+	if exists {
+		panic(fmt.Sprintf("AutoRegister: duplicate migration name %q", name))
 	}
-	// Insert in sorted order using binary search.
-	idx := sort.Search(len(defaultAutoRegistry.migrations), func(i int) bool {
-		return defaultAutoRegistry.migrations[i].Name >= name
-	})
-	defaultAutoRegistry.migrations = append(defaultAutoRegistry.migrations, registeredMigration{})
-	copy(defaultAutoRegistry.migrations[idx+1:], defaultAutoRegistry.migrations[idx:])
-	defaultAutoRegistry.migrations[idx] = registeredMigration{Name: name, Migration: m}
+	defaultAutoRegistry.migrations = insertMigration(defaultAutoRegistry.migrations, idx, registeredMigration{Name: name, Migration: m})
 }
 
 // GetAutoRegistered returns all auto-registered migrations in timestamp order.

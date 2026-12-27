@@ -1,6 +1,7 @@
 package factory
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -296,5 +297,37 @@ func TestReproducibility(t *testing.T) {
 	}
 	if f1.Word() != f2.Word() {
 		t.Errorf("got %v, want %v", f2.Word(), f1.Word())
+	}
+}
+
+// The same seed gives the same values in every method.
+func TestNewFaker_SameSeedSameValues(t *testing.T) {
+	values := func(seed int64) string {
+		f := NewFaker(seed)
+		var b strings.Builder
+		for i := 0; i < 5; i++ {
+			fmt.Fprintln(&b, f.UUID(), f.Name(), f.Date(), f.Email(),
+				f.DateBetween(time.Unix(0, 0).UTC(), time.Unix(1e9, 0).UTC()), f.IntBetween(1, 1000))
+		}
+		return b.String()
+	}
+	if a, b := values(7), values(7); a != b {
+		t.Errorf("seed 7 gave different values:\n%s\n%s", a, b)
+	}
+	if values(7) == values(8) {
+		t.Error("seeds 7 and 8 gave the same values")
+	}
+}
+
+// Factories are often created anew for every row; their default fakers must
+// not repeat a UUID, however quickly they are created.
+func TestNewFactory_UUIDsAreUnique(t *testing.T) {
+	seen := make(map[string]bool)
+	for i := 0; i < 20000; i++ {
+		id := NewFactory(func(f Faker) string { return f.UUID() }).Make()
+		if seen[id] {
+			t.Fatalf("UUID %s generated twice after %d factories", id, i)
+		}
+		seen[id] = true
 	}
 }

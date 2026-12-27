@@ -496,3 +496,59 @@ func indexOf(slice []string, s string) int {
 	}
 	return -1
 }
+
+// taggedDependentSeeder has tags and dependencies.
+type taggedDependentSeeder struct {
+	dependentTrackingSeeder
+	tags []string
+}
+
+func (s *taggedDependentSeeder) Tags() []string { return s.tags }
+
+// A tagged seeder brings its dependencies along, like Run does, even when they
+// do not have the tag; other untagged seeders stay out.
+func TestRunByTag_IncludesDependencies(t *testing.T) {
+	var order []string
+	reg := NewRegistry()
+	for name, s := range map[string]Seeder{
+		"users": &dependentTrackingSeeder{name: "users", deps: []string{"roles"}, order: &order},
+		"roles": &trackingSeeder{name: "roles", order: &order},
+		"other": &trackingSeeder{name: "other", order: &order},
+		"posts": &taggedDependentSeeder{
+			dependentTrackingSeeder{name: "posts", deps: []string{"users"}, order: &order}, []string{"demo"}},
+		"tags": &taggedDependentSeeder{
+			dependentTrackingSeeder{name: "tags", deps: []string{"users"}, order: &order}, []string{"x", "demo"}},
+	} {
+		if err := reg.Register(name, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := NewRunner(reg, nil, nil).RunByTag("demo"); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(order, " "); got != "roles users posts tags" {
+		t.Errorf("order = %q", got)
+	}
+
+	order = nil
+	if err := NewRunner(reg, nil, nil).RunByTag("nothing"); err != nil || len(order) != 0 {
+		t.Errorf("unknown tag: %v, ran %v", err, order)
+	}
+}
+
+// A dependency that is not registered at all is still an error.
+func TestRunByTag_MissingDependency(t *testing.T) {
+	var order []string
+	reg := NewRegistry()
+	if err := reg.Register("posts", &taggedDependentSeeder{
+		dependentTrackingSeeder{name: "posts", deps: []string{"users"}, order: &order}, []string{"demo"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := NewRunner(reg, nil, nil).RunByTag("demo"); !errors.Is(err, ErrSeederNotFound) {
+		t.Errorf("got %v, want ErrSeederNotFound", err)
+	}
+	if len(order) != 0 {
+		t.Errorf("ran %v", order)
+	}
+}

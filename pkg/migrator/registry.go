@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strings"
 )
 
 // namePattern validates migration names in both legacy and Laravel-style formats:
@@ -15,6 +16,51 @@ var namePattern = regexp.MustCompile(`^(\d{14}|\d{4}_\d{2}_\d{2}_\d{6}_\d{4})_[a
 type registeredMigration struct {
 	Name      string
 	Migration Migration
+}
+
+// compareMigrationNames orders migration names by their timestamp, whichever of
+// the two name formats each of them uses, and then by name. Everything that
+// depends on the order of migrations must use it: neither a byte comparison nor
+// a database's ORDER BY gives the same order when both formats are in use, as
+// they place "_" and the digits differently.
+func compareMigrationNames(a, b string) int {
+	if c := strings.Compare(migrationTimestamp(a), migrationTimestamp(b)); c != 0 {
+		return c
+	}
+	return strings.Compare(a, b)
+}
+
+// migrationTimestamp returns the timestamp of a migration name as the digits
+// YYYYMMDDHHMMSS.
+func migrationTimestamp(name string) string {
+	const length = 14
+	digits := make([]byte, 0, length)
+	for i := 0; i < len(name) && len(digits) < length; i++ {
+		switch c := name[i]; {
+		case c >= '0' && c <= '9':
+			digits = append(digits, c)
+		case c != '_':
+			return string(digits)
+		}
+	}
+	return string(digits)
+}
+
+// searchMigration returns the position of name in the sorted list, or where it
+// belongs, and whether it is there.
+func searchMigration(list []registeredMigration, name string) (int, bool) {
+	idx := sort.Search(len(list), func(i int) bool {
+		return compareMigrationNames(list[i].Name, name) >= 0
+	})
+	return idx, idx < len(list) && list[idx].Name == name
+}
+
+// insertMigration inserts rm into the sorted list at idx.
+func insertMigration(list []registeredMigration, idx int, rm registeredMigration) []registeredMigration {
+	list = append(list, registeredMigration{})
+	copy(list[idx+1:], list[idx:])
+	list[idx] = rm
+	return list
 }
 
 // Registry stores migrations in timestamp-sorted order.
@@ -36,21 +82,11 @@ func (r *Registry) Register(name string, m Migration) error {
 		return fmt.Errorf("migration name %q: %w", name, ErrInvalidMigrationName)
 	}
 
-	// Check for duplicates.
-	for _, existing := range r.migrations {
-		if existing.Name == name {
-			return fmt.Errorf("migration name %q: %w", name, ErrDuplicateMigration)
-		}
+	idx, exists := searchMigration(r.migrations, name)
+	if exists {
+		return fmt.Errorf("migration name %q: %w", name, ErrDuplicateMigration)
 	}
-
-	// Insert in sorted order using binary search.
-	idx := sort.Search(len(r.migrations), func(i int) bool {
-		return r.migrations[i].Name >= name
-	})
-
-	r.migrations = append(r.migrations, registeredMigration{})
-	copy(r.migrations[idx+1:], r.migrations[idx:])
-	r.migrations[idx] = registeredMigration{Name: name, Migration: m}
+	r.migrations = insertMigration(r.migrations, idx, registeredMigration{Name: name, Migration: m})
 
 	return nil
 }
@@ -64,11 +100,7 @@ func (r *Registry) GetAll() []registeredMigration {
 
 // Get retrieves a migration by name. Returns ErrMigrationNotFound if not found.
 func (r *Registry) Get(name string) (Migration, error) {
-	idx := sort.Search(len(r.migrations), func(i int) bool {
-		return r.migrations[i].Name >= name
-	})
-
-	if idx < len(r.migrations) && r.migrations[idx].Name == name {
+	if idx, ok := searchMigration(r.migrations, name); ok {
 		return r.migrations[idx].Migration, nil
 	}
 

@@ -42,11 +42,14 @@ func (r *Runner) SetDryRun(w io.Writer) {
 	r.dryRunWriter = w
 }
 
-// positionRe matches PostgreSQL-style "at character N" position info in error messages.
-var positionRe = regexp.MustCompile(`at character (\d+)`)
+// positionRe matches the position in the message of a PostgreSQL error: lib/pq
+// writes "at column 20" or, for a statement of several lines,
+// "at position 2:5" (line and column); older versions and other drivers write
+// "at character 20".
+var positionRe = regexp.MustCompile(`at (?:character|column) \d+|at position \d+:\d+`)
 
-// extractPosition attempts to extract position information from a database error.
-// It looks for patterns like "at character N" commonly found in PostgreSQL errors.
+// extractPosition returns the position mentioned in a database error (see
+// positionRe), or "" when there is none.
 func extractPosition(err error) string {
 	if err == nil {
 		return ""

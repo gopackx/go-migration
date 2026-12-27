@@ -58,15 +58,25 @@ func (r *Runner) RunAll() error {
 		return nil
 	}
 
-	order, err := r.resolveAllOrder(all)
+	names := make([]string, 0, len(all))
+	for name := range all {
+		names = append(names, name)
+	}
+	return r.runWithDependencies(names)
+}
+
+// runWithDependencies executes the named seeders and their transitive
+// dependencies, each one once, in dependency-resolved order.
+func (r *Runner) runWithDependencies(names []string) error {
+	all := r.registry.GetAll()
+	order, err := resolveOrder(all, names)
 	if err != nil {
 		return err
 	}
 
 	for _, name := range order {
-		s := all[name]
 		r.logInfo("Running seeder: %s", name)
-		if err := s.Run(r.db); err != nil {
+		if err := all[name].Run(r.db); err != nil {
 			r.logError("Seeder %s failed: %v", name, err)
 			return fmt.Errorf("seeder %q: %w", name, err)
 		}
@@ -83,67 +93,27 @@ func (r *Runner) Run(name string) error {
 		return err
 	}
 
-	order, err := r.resolveOrder(name)
-	if err != nil {
-		return err
-	}
-
-	all := r.registry.GetAll()
-	for _, sName := range order {
-		s := all[sName]
-		r.logInfo("Running seeder: %s", sName)
-		if err := s.Run(r.db); err != nil {
-			r.logError("Seeder %s failed: %v", sName, err)
-			return fmt.Errorf("seeder %q: %w", sName, err)
-		}
-		r.logInfo("Seeder %s completed", sName)
-	}
-
-	return nil
+	return r.runWithDependencies([]string{name})
 }
 
-// RunByTag executes only seeders whose tags include the specified tag,
-// in dependency-resolved order. Seeders that do not implement TaggedSeeder
-// are skipped. Returns without error if no seeders match the tag.
+// RunByTag executes the seeders whose tags include the specified tag, together
+// with their transitive dependencies, whether those have the tag or not, in
+// dependency-resolved order. Returns without error if no seeders match the tag.
 func (r *Runner) RunByTag(tag string) error {
-	all := r.registry.GetAll()
-	if len(all) == 0 {
-		return nil
-	}
-
-	// Filter for seeders implementing TaggedSeeder with matching tag
-	tagged := make(map[string]Seeder)
-	for name, s := range all {
-		if ts, ok := s.(TaggedSeeder); ok {
-			for _, t := range ts.Tags() {
-				if t == tag {
-					tagged[name] = s
-					break
-				}
+	var names []string
+	for name, s := range r.registry.GetAll() {
+		ts, ok := s.(TaggedSeeder)
+		if !ok {
+			continue
+		}
+		for _, t := range ts.Tags() {
+			if t == tag {
+				names = append(names, name)
+				break
 			}
 		}
 	}
-
-	if len(tagged) == 0 {
-		return nil
-	}
-
-	order, err := r.resolveAllOrder(tagged)
-	if err != nil {
-		return err
-	}
-
-	for _, name := range order {
-		s := tagged[name]
-		r.logInfo("Running seeder: %s", name)
-		if err := s.Run(r.db); err != nil {
-			r.logError("Seeder %s failed: %v", name, err)
-			return fmt.Errorf("seeder %q: %w", name, err)
-		}
-		r.logInfo("Seeder %s completed", name)
-	}
-
-	return nil
+	return r.runWithDependencies(names)
 }
 
 // Rollback executes the named seeder's Rollback method.
@@ -180,11 +150,10 @@ func (r *Runner) Truncate(table string) error {
 	return nil
 }
 
-// resolveOrder resolves the execution order for a single seeder and its
-// transitive dependencies using DFS-based topological sort.
-func (r *Runner) resolveOrder(name string) ([]string, error) {
-	all := r.registry.GetAll()
-
+// resolveOrder returns the named seeders and their transitive dependencies in
+// execution order, using a DFS-based topological sort. The order does not
+// depend on the order of names, which is sorted in place.
+func resolveOrder(all map[string]Seeder, names []string) ([]string, error) {
 	var order []string
 	visited := make(map[string]bool)    // permanent mark
 	inProgress := make(map[string]bool) // temporary mark (cycle detection)
@@ -227,63 +196,7 @@ func (r *Runner) resolveOrder(name string) ([]string, error) {
 		return nil
 	}
 
-	if err := visit(name); err != nil {
-		return nil, err
-	}
-
-	return order, nil
-}
-
-// resolveAllOrder resolves the execution order for all seeders using
-// DFS-based topological sort.
-func (r *Runner) resolveAllOrder(all map[string]Seeder) ([]string, error) {
-	var order []string
-	visited := make(map[string]bool)
-	inProgress := make(map[string]bool)
-	var path []string
-
-	var visit func(n string) error
-	visit = func(n string) error {
-		if visited[n] {
-			return nil
-		}
-		if inProgress[n] {
-			cycle := buildCyclePath(path, n)
-			return fmt.Errorf("%s: %w", cycle, ErrCircularDependency)
-		}
-
-		inProgress[n] = true
-		path = append(path, n)
-
-		s, ok := all[n]
-		if !ok {
-			return fmt.Errorf("dependency %q: %w", n, ErrSeederNotFound)
-		}
-
-		if ds, ok := s.(DependentSeeder); ok {
-			deps := ds.DependsOn()
-			sort.Strings(deps)
-			for _, dep := range deps {
-				if err := visit(dep); err != nil {
-					return err
-				}
-			}
-		}
-
-		path = path[:len(path)-1]
-		inProgress[n] = false
-		visited[n] = true
-		order = append(order, n)
-		return nil
-	}
-
-	// Sort names for deterministic iteration order
-	names := make([]string, 0, len(all))
-	for name := range all {
-		names = append(names, name)
-	}
 	sort.Strings(names)
-
 	for _, name := range names {
 		if err := visit(name); err != nil {
 			return nil, err

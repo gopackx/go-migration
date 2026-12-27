@@ -1,7 +1,5 @@
 package factory
 
-import "time"
-
 // Factory is a generic builder for generating model instances with fake data.
 // It supports a default definition, named states that override fields, and
 // batch creation via MakeMany.
@@ -13,12 +11,13 @@ type Factory[T any] struct {
 }
 
 // NewFactory creates a new Factory with the given definition function.
-// A default Faker seeded from the current time is used.
+// A randomly seeded Faker is used; for reproducible values use WithFaker with a
+// Faker from NewFaker.
 func NewFactory[T any](definition func(faker Faker) T) *Factory[T] {
 	return &Factory[T]{
 		definition: definition,
 		states:     make(map[string]func(faker Faker, base T) T),
-		faker:      NewFaker(time.Now().UnixNano()),
+		faker:      newRandomFaker(),
 	}
 }
 

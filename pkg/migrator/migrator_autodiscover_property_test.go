@@ -2,7 +2,6 @@ package migrator
 
 import (
 	"errors"
-	"sort"
 	"testing"
 
 	"pgregory.net/rapid"
@@ -40,10 +39,8 @@ func TestAutoDiscoverProperty4_LoadsAllMigrations(t *testing.T) {
 			t.Errorf("len = %d, want %d", len(registryMigrations), len(names))
 		}
 
-		// Expected order: sorted lexicographically (same as auto-registry order)
-		sorted := make([]string, len(names))
-		copy(sorted, names)
-		sort.Strings(sorted)
+		// Expected order: by timestamp (same as auto-registry order)
+		sorted := sortedByTimestamp(names)
 
 		for i, rm := range registryMigrations {
 			if sorted[i] != rm.Name {
@@ -143,9 +140,7 @@ func TestAutoDiscoverProperty6_CombinedAutoAndManualRegistrationPreservesOrder(t
 		}
 
 		// Verify correct timestamp-sorted order
-		sorted := make([]string, len(pool))
-		copy(sorted, pool)
-		sort.Strings(sorted)
+		sorted := sortedByTimestamp(pool)
 
 		for i, rm := range registryMigrations {
 			if sorted[i] != rm.Name {
@@ -180,10 +175,8 @@ func TestAutoDiscoverProperty7_WithAutoDiscoverOptionLoadsMigrations(t *testing.
 			t.Errorf("len = %d, want %d", len(registryMigrations), len(names))
 		}
 
-		// Expected order: sorted lexicographically
-		sorted := make([]string, len(names))
-		copy(sorted, names)
-		sort.Strings(sorted)
+		// Expected order: by timestamp
+		sorted := sortedByTimestamp(names)
 
 		for i, rm := range registryMigrations {
 			if sorted[i] != rm.Name {

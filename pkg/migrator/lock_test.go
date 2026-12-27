@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
@@ -38,7 +39,7 @@ type recordingLogger struct{ errors []string }
 
 func (l *recordingLogger) Info(string, ...any) {}
 func (l *recordingLogger) Error(msg string, args ...any) {
-	l.errors = append(l.errors, msg)
+	l.errors = append(l.errors, fmt.Sprintf(msg, args...))
 }
 
 func newLockingMigrator(t *testing.T, opts ...Option) (*Migrator, *sql.DB, sqlmock.Sqlmock) {
