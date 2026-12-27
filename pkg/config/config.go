@@ -3,7 +3,6 @@
 package config
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -11,8 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"gopkg.in/yaml.v3"
 )
 
 // ErrConfigValidation is returned when configuration validation fails.
@@ -28,6 +25,8 @@ type Config struct {
 	FactoryDir     string                      `yaml:"factory_dir" json:"factory_dir"`
 	LogLevel       string                      `yaml:"log_level" json:"log_level"`
 	LogOutput      string                      `yaml:"log_output" json:"log_output"`
+	// LogFile is the path written to when LogOutput is "file" or "both".
+	LogFile string `yaml:"log_file" json:"log_file"`
 }
 
 // ConnectionConfig holds the configuration for a single database connection.
@@ -63,6 +62,9 @@ func (c *Config) ApplyDefaults() {
 	}
 	if c.LogOutput == "" {
 		c.LogOutput = "console"
+	}
+	if c.LogFile == "" {
+		c.LogFile = "migration.log"
 	}
 	if c.Connections == nil {
 		c.Connections = make(map[string]ConnectionConfig)
@@ -129,16 +131,28 @@ func (c *Config) Validate() error {
 
 // Load reads configuration from a file at the given path.
 // It detects the format by file extension (.yaml/.yml for YAML, .json for JSON).
+//
+// ${NAME} in a value is replaced with the environment variable NAME, whatever
+// characters it contains; $${NAME} is the literal text ${NAME}. A variable
+// that is not set is an error.
+//
 // After loading, it applies defaults.
 func Load(path string) (*Config, error) {
+	return load(path, false)
+}
+
+// LoadSettings is Load without the connections: Connections is left empty and
+// the placeholders in that section are not resolved. It is meant for commands
+// that never open a database, such as the code generators, so that they do not
+// need the database credentials in the environment.
+func LoadSettings(path string) (*Config, error) {
+	return load(path, true)
+}
+
+func load(path string, skipConnections bool) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read config file %s: %w", path, err)
-	}
-
-	data, err = InterpolateEnv(data)
-	if err != nil {
-		return nil, fmt.Errorf("failed to interpolate env variables in config: %w", err)
 	}
 
 	cfg := &Config{}
@@ -147,12 +161,12 @@ func Load(path string) (*Config, error) {
 	switch ext {
 	case ".yaml", ".yml":
 		fmt.Fprintf(os.Stderr, "WARNING: YAML configuration format is deprecated and will be removed in a future version. Please migrate to JSON format.\n")
-		if err := yaml.Unmarshal(data, cfg); err != nil {
-			return nil, fmt.Errorf("failed to parse YAML config: %w", err)
+		if err := decodeYAML(data, cfg, skipConnections); err != nil {
+			return nil, err
 		}
 	case ".json":
-		if err := json.Unmarshal(data, cfg); err != nil {
-			return nil, fmt.Errorf("failed to parse JSON config: %w", err)
+		if err := decodeJSON(data, cfg, skipConnections); err != nil {
+			return nil, err
 		}
 	default:
 		return nil, fmt.Errorf("unsupported config file format: %s", ext)
@@ -178,6 +192,7 @@ func LoadFromEnv() (*Config, error) {
 	cfg.FactoryDir = getEnv("GOMIGRATE_FACTORY_DIR", "")
 	cfg.LogLevel = getEnv("GOMIGRATE_LOG_LEVEL", "")
 	cfg.LogOutput = getEnv("GOMIGRATE_LOG_OUTPUT", "")
+	cfg.LogFile = getEnv("GOMIGRATE_LOG_FILE", "")
 
 	// Build default connection from env vars
 	conn := ConnectionConfig{

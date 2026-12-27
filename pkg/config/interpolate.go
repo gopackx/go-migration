@@ -1,6 +1,8 @@
 package config
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"regexp"
@@ -38,6 +40,10 @@ func isJSONLiteral(s string) bool {
 // "${DB_PORT}") and the resolved value is a number, boolean, or null, the
 // surrounding quotes are removed so that the JSON remains valid. For example,
 // "port": "${DB_PORT}" with DB_PORT=5433 becomes "port": 5433.
+//
+// Deprecated: the values are inserted as plain text, so one that consists of
+// digits loses its quotes even where a string is expected, and one containing
+// a quote or a backslash breaks the document. Load does not have these limits.
 func InterpolateEnv(data []byte) ([]byte, error) {
 	s := string(data)
 
@@ -99,4 +105,116 @@ func InterpolateEnv(data []byte) ([]byte, error) {
 	}
 
 	return []byte(s), nil
+}
+
+// lookupFunc looks up a variable, like os.LookupEnv.
+type lookupFunc func(name string) (string, bool)
+
+// missingVars collects the names of unset variables, each one once.
+type missingVars []string
+
+func (m *missingVars) add(name string) {
+	for _, n := range *m {
+		if n == name {
+			return
+		}
+	}
+	*m = append(*m, name)
+}
+
+func (m missingVars) err() error {
+	if len(m) == 0 {
+		return nil
+	}
+	return fmt.Errorf("unresolved environment variables: %s", strings.Join(m, ", "))
+}
+
+// placeholder is one ${NAME}, or $${NAME} when escaped, found in a JSON text.
+type placeholder struct {
+	text     string // as written
+	name     string
+	escaped  bool
+	inString bool // inside a JSON string, as opposed to a bare value
+}
+
+// placeholderPrefix matches a placeholder or its escaped form at the start of
+// the input.
+var placeholderPrefix = regexp.MustCompile(`^(\$?)\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
+
+// rewritePlaceholders replaces every placeholder in a JSON text with the
+// result of fn and leaves everything else as it is.
+func rewritePlaceholders(data []byte, fn func(placeholder) string) []byte {
+	var out bytes.Buffer
+	inString := false
+	for i := 0; i < len(data); {
+		switch c := data[i]; {
+		case c == '$':
+			if m := placeholderPrefix.FindSubmatch(data[i:]); m != nil {
+				out.WriteString(fn(placeholder{
+					text:     string(m[0]),
+					name:     string(m[2]),
+					escaped:  len(m[1]) > 0,
+					inString: inString,
+				}))
+				i += len(m[0])
+				continue
+			}
+		case c == '\\' && inString && i+1 < len(data):
+			// An escape sequence: a quote after the backslash does not end the
+			// string.
+			out.Write(data[i : i+2])
+			i += 2
+			continue
+		case c == '"':
+			inString = !inString
+		}
+		out.WriteByte(data[i])
+		i++
+	}
+	return out.Bytes()
+}
+
+// interpolateJSON replaces the ${NAME} placeholders in a JSON text. Inside a
+// string the value is escaped, so the string holds exactly the value whatever
+// it contains; as a bare value ("port": ${DB_PORT}) it is inserted as it is.
+func interpolateJSON(data []byte, lookup lookupFunc) ([]byte, error) {
+	var missing missingVars
+	out := rewritePlaceholders(data, func(p placeholder) string {
+		if p.escaped {
+			return p.text[1:]
+		}
+		val, ok := lookup(p.name)
+		if !ok {
+			missing.add(p.name)
+			return p.text
+		}
+		if !p.inString {
+			return val
+		}
+		quoted, _ := json.Marshal(val) // a string always marshals
+		return string(quoted[1 : len(quoted)-1])
+	})
+	if err := missing.err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// anyPlaceholder matches ${NAME} and the escaped $${NAME}.
+var anyPlaceholder = regexp.MustCompile(`\$?\$\{[A-Za-z_][A-Za-z0-9_]*\}`)
+
+// expandPlaceholders replaces the ${NAME} placeholders in a plain string.
+func expandPlaceholders(s string, lookup lookupFunc, missing *missingVars) string {
+	return anyPlaceholder.ReplaceAllStringFunc(s, func(match string) string {
+		if strings.HasPrefix(match, "$$") {
+			return match[1:]
+		}
+		name := match[2 : len(match)-1]
+		val, ok := lookup(name)
+		if !ok {
+			missing.add(name)
+			return match
+		}
+		return val
+	})
 }

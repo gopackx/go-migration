@@ -1,11 +1,13 @@
 package drivers
 
 import (
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/lib/pq"
+
 	"github.com/gopackx/go-migration/pkg/database"
-	"strings"
 )
 
 func TestPostgresDriver_Name(t *testing.T) {
@@ -27,23 +29,58 @@ func TestPostgresDriver_BuildDSN(t *testing.T) {
 	}
 
 	dsn := d.buildDSN(config)
-	if !strings.Contains(dsn, "host=localhost") {
-		t.Errorf("%q not in %q", "host=localhost", dsn)
+	if !strings.Contains(dsn, "host='localhost'") {
+		t.Errorf("%q not in %q", "host='localhost'", dsn)
 	}
-	if !strings.Contains(dsn, "port=5432") {
-		t.Errorf("%q not in %q", "port=5432", dsn)
+	if !strings.Contains(dsn, "port='5432'") {
+		t.Errorf("%q not in %q", "port='5432'", dsn)
 	}
-	if !strings.Contains(dsn, "user=user") {
-		t.Errorf("%q not in %q", "user=user", dsn)
+	if !strings.Contains(dsn, "user='user'") {
+		t.Errorf("%q not in %q", "user='user'", dsn)
 	}
-	if !strings.Contains(dsn, "password=pass") {
-		t.Errorf("%q not in %q", "password=pass", dsn)
+	if !strings.Contains(dsn, "password='pass'") {
+		t.Errorf("%q not in %q", "password='pass'", dsn)
 	}
-	if !strings.Contains(dsn, "dbname=testdb") {
-		t.Errorf("%q not in %q", "dbname=testdb", dsn)
+	if !strings.Contains(dsn, "dbname='testdb'") {
+		t.Errorf("%q not in %q", "dbname='testdb'", dsn)
 	}
-	if !strings.Contains(dsn, "sslmode=disable") {
-		t.Errorf("%q not in %q", "sslmode=disable", dsn)
+	if !strings.Contains(dsn, "sslmode='disable'") {
+		t.Errorf("%q not in %q", "sslmode='disable'", dsn)
+	}
+}
+
+// The values must survive lib/pq's own parser, whatever they contain.
+func TestPostgresDriver_BuildDSN_ParsedByDriver(t *testing.T) {
+	for _, password := range []string{"", "pass", "with space", `it's`, `back\slash`, `end\`, "a=b", "dbname=other"} {
+		dsn := NewPostgresDriver().buildDSN(database.ConnectionConfig{
+			Host:     "db.example.com",
+			Port:     5433,
+			Username: "app user",
+			Password: password,
+			Database: "my shop",
+			Options:  map[string]string{"application_name": "go migration"},
+		})
+		cfg, err := pq.NewConfig(dsn)
+		if err != nil {
+			t.Errorf("password %q: %v", password, err)
+			continue
+		}
+		if cfg.Password != password || cfg.Database != "my shop" || cfg.User != "app user" ||
+			cfg.Host != "db.example.com" || cfg.Port != 5433 || cfg.ApplicationName != "go migration" {
+			t.Errorf("password %q: parsed as password %q, database %q, user %q, host %q, port %d, application %q",
+				password, cfg.Password, cfg.Database, cfg.User, cfg.Host, cfg.Port, cfg.ApplicationName)
+		}
+	}
+}
+
+func TestPostgresDriver_BuildDSN_DefaultPort(t *testing.T) {
+	dsn := NewPostgresDriver().buildDSN(database.ConnectionConfig{Host: "h", Username: "u", Database: "d"})
+	cfg, err := pq.NewConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Port != 5432 {
+		t.Errorf("port = %d, want the driver's default", cfg.Port)
 	}
 }
 
@@ -60,11 +97,11 @@ func TestPostgresDriver_BuildDSN_CustomSSLMode(t *testing.T) {
 	}
 
 	dsn := d.buildDSN(config)
-	if !strings.Contains(dsn, "sslmode=require") {
-		t.Errorf("%q not in %q", "sslmode=require", dsn)
+	if !strings.Contains(dsn, "sslmode='require'") {
+		t.Errorf("%q not in %q", "sslmode='require'", dsn)
 	}
-	if strings.Contains(dsn, "sslmode=disable") {
-		t.Errorf("%q should not be in %q", "sslmode=disable", dsn)
+	if strings.Contains(dsn, "sslmode='disable'") {
+		t.Errorf("%q should not be in %q", "sslmode='disable'", dsn)
 	}
 }
 

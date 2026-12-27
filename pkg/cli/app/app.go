@@ -31,6 +31,8 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/gopackx/go-migration/internal/generator"
@@ -188,11 +190,13 @@ func run() error {
 			}
 		}
 
-		// Set default connection if specified.
-		if cfg.DefaultConn != "" {
-			if err := connManager.SetDefault(cfg.DefaultConn); err != nil {
-				return fmt.Errorf("set default connection: %w", err)
-			}
+		// Select the default connection.
+		defaultConn, err := defaultConnection(cfg)
+		if err != nil {
+			return err
+		}
+		if err := connManager.SetDefault(defaultConn); err != nil {
+			return fmt.Errorf("set default connection: %w", err)
 		}
 
 		// Get the default DB connection.
@@ -202,7 +206,7 @@ func run() error {
 		}
 
 		// Resolve grammar from default connection driver.
-		connCfg := cfg.Connections[cfg.DefaultConn]
+		connCfg := cfg.Connections[defaultConn]
 		grammar, err := migrator.ResolveGrammar(connCfg.Driver)
 		if err != nil {
 			return fmt.Errorf("resolve grammar for driver %q: %w", connCfg.Driver, err)
@@ -335,21 +339,32 @@ func seederDialect(driver string) seeder.Dialect {
 	}
 }
 
-// loadConfig reads the config file and loads configuration.
-// If validate is true, it also validates the config.
-func loadConfig(configPath string, validate bool) (*config.Config, error) {
-	cfg, err := config.Load(configPath)
-	if err != nil {
-		// Fall back to environment variables.
+// loadConfig reads the configuration file. Only when that file does not exist
+// is the configuration taken from the GOMIGRATE_* environment variables; any
+// other problem with the file is returned as it is.
+//
+// needDB is false for the commands that never open a database: the connections
+// are then neither loaded nor validated.
+func loadConfig(configPath string, needDB bool) (*config.Config, error) {
+	load := config.LoadSettings
+	if needDB {
+		load = config.Load
+	}
+
+	cfg, err := load(configPath)
+	if errors.Is(err, os.ErrNotExist) {
 		cfg, err = config.LoadFromEnv()
-		if err != nil {
-			return nil, fmt.Errorf("load config: %w", err)
+		if err == nil && needDB && len(cfg.Connections) == 0 {
+			return nil, fmt.Errorf("config file %q not found, and no GOMIGRATE_DB_* environment variables are set", configPath)
 		}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load config: %w", err)
 	}
 
 	cfg.ApplyDefaults()
 
-	if validate {
+	if needDB {
 		if err := cfg.Validate(); err != nil {
 			return nil, err
 		}
@@ -358,19 +373,44 @@ func loadConfig(configPath string, validate bool) (*config.Config, error) {
 	return cfg, nil
 }
 
-// setupLogger creates a logger based on the configuration.
+// defaultConnection returns the name of the connection to use: the configured
+// default, or the only connection when "default" is not set.
+func defaultConnection(cfg *config.Config) (string, error) {
+	if cfg.DefaultConn != "" {
+		return cfg.DefaultConn, nil
+	}
+	names := make([]string, 0, len(cfg.Connections))
+	for name := range cfg.Connections {
+		names = append(names, name)
+	}
+	if len(names) == 1 {
+		return names[0], nil
+	}
+	sort.Strings(names)
+	return "", fmt.Errorf(`%w: "default" must name the connection to use, one of: %s`,
+		config.ErrConfigValidation, strings.Join(names, ", "))
+}
+
+// setupLogger creates the logger selected by log_output: the console, the file
+// named by log_file, or both. If the file cannot be opened, a warning is
+// printed and the console is used.
 func setupLogger(cfg *config.Config) logger.Logger {
 	level := logger.ParseLevel(cfg.LogLevel)
+	console := logger.NewConsoleLogger(level)
 
-	if cfg.LogOutput != "" && cfg.LogOutput != "console" {
-		fl, err := logger.NewFileLogger(cfg.LogOutput, level)
-		if err == nil {
-			return fl
-		}
-		// Fall back to console if file logger fails.
+	if cfg.LogOutput != "file" && cfg.LogOutput != "both" {
+		return console
 	}
 
-	return logger.NewConsoleLogger(level)
+	file, err := logger.NewFileLogger(cfg.LogFile, level)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "WARNING: %v; logging to the console instead\n", err)
+		return console
+	}
+	if cfg.LogOutput == "both" {
+		return logger.NewMultiLogger(console, file)
+	}
+	return file
 }
 
 // toDBConnectionConfig converts a config.ConnectionConfig to a database.ConnectionConfig.

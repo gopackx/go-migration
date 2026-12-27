@@ -1,6 +1,7 @@
 package logger
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -142,6 +143,52 @@ func (fl *FileLogger) log(lvl LogLevel, msg string, args ...any) {
 	fl.mu.Lock()
 	defer fl.mu.Unlock()
 	fmt.Fprint(fl.out, entry)
+}
+
+// MultiLogger passes every message to several loggers, each of which applies
+// its own level.
+type MultiLogger struct {
+	loggers []Logger
+}
+
+// NewMultiLogger creates a MultiLogger that writes to the given loggers.
+func NewMultiLogger(loggers ...Logger) *MultiLogger {
+	return &MultiLogger{loggers: loggers}
+}
+
+func (m *MultiLogger) Debug(msg string, args ...any) {
+	for _, l := range m.loggers {
+		l.Debug(msg, args...)
+	}
+}
+
+func (m *MultiLogger) Info(msg string, args ...any) {
+	for _, l := range m.loggers {
+		l.Info(msg, args...)
+	}
+}
+
+func (m *MultiLogger) Warn(msg string, args ...any) {
+	for _, l := range m.loggers {
+		l.Warn(msg, args...)
+	}
+}
+
+func (m *MultiLogger) Error(msg string, args ...any) {
+	for _, l := range m.loggers {
+		l.Error(msg, args...)
+	}
+}
+
+// Close closes the loggers that hold a resource, such as a FileLogger.
+func (m *MultiLogger) Close() error {
+	var errs []error
+	for _, l := range m.loggers {
+		if c, ok := l.(io.Closer); ok {
+			errs = append(errs, c.Close())
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // NopLogger is a logger that silently discards all messages.

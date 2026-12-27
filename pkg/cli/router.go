@@ -149,7 +149,8 @@ func (r *Router) Run(args []string) error {
 		}
 	}
 
-	if err := fs.Parse(cmdArgs); err != nil {
+	positional, err := parseInterspersed(fs, cmdArgs)
+	if err != nil {
 		return fmt.Errorf("flag parse error: %w", err)
 	}
 
@@ -160,7 +161,29 @@ func (r *Router) Run(args []string) error {
 		}
 	}
 
-	return entry.handler(fs.Args(), fs)
+	return entry.handler(positional, fs)
+}
+
+// parseInterspersed parses flags anywhere in args and returns the positional
+// arguments. FlagSet.Parse stops at the first positional argument, which would
+// silently ignore the flag in "make:migration create_users --create users".
+// Everything after "--" is positional.
+func parseInterspersed(fs *flag.FlagSet, args []string) ([]string, error) {
+	var positional []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			return nil, err
+		}
+		rest := fs.Args()
+		if consumed := len(args) - len(rest); consumed > 0 && args[consumed-1] == "--" {
+			return append(positional, rest...), nil
+		}
+		if len(rest) == 0 {
+			return positional, nil
+		}
+		positional = append(positional, rest[0])
+		args = rest[1:]
+	}
 }
 
 // printHelp prints the full help text.
