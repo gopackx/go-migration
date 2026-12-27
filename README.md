@@ -158,8 +158,14 @@ bp.Index("title").Named("idx_posts_title_custom")
 ```
 
 Index names are generated automatically (`<prefix>_<table>_<columns>`); use
-`.Named("...")` to set your own. Fulltext and spatial indexes are unsupported on
-SQLite and return an error there.
+`.Named("...")` to set your own, and `bp.DropIndex(name)` in an `Alter` to drop
+any of them. Fulltext and spatial indexes are unsupported on SQLite and return
+an error there.
+
+A `FulltextIndex` on several columns is one index covering all of them. On
+PostgreSQL it is a GIN index with one `to_tsvector('english', column)` per
+column, so a query has to use the same expression to benefit from it:
+`WHERE to_tsvector('english', title) @@ ... OR to_tsvector('english', body) @@ ...`.
 
 ## Migrator API
 
@@ -211,6 +217,10 @@ m.AfterMigrate(func(name, direction string, duration time.Duration) error {
     return nil
 })
 ```
+
+An error from a `BeforeMigrate` hook stops the operation. An `AfterMigrate` hook
+runs once the migration is committed, so its error does not: it is written to
+the logger (`WithLogger`), and the remaining hooks and migrations still run.
 
 ### Progress reporting
 
@@ -286,7 +296,12 @@ reg.Register("PostSeeder", &PostSeeder{})
 runner := seeder.NewRunner(reg, db, nil)
 runner.RunAll()           // Runs all seeders in dependency order
 runner.Run("PostSeeder")  // Runs PostSeeder and its dependencies
+runner.RunByTag("demo")   // Runs the seeders tagged "demo" and their dependencies
 ```
+
+A seeder has tags when it implements `Tags() []string`. `RunByTag` (`db:seed
+--tag`) also runs the dependencies of the tagged seeders, whether or not those
+have the tag.
 
 ### Factory + Faker
 
@@ -317,6 +332,11 @@ f.State("admin", func(fake factory.Faker, base User) User {
 })
 admin := f.WithState("admin").Make()
 ```
+
+By default the values differ on every run. For reproducible data pass a seeded
+faker, `f.WithFaker(factory.NewFaker(42))`: the same seed gives the same values,
+UUIDs and dates included. Do not seed the same table twice that way, as the
+generated keys repeat.
 
 ## Multi-Database Connections
 
@@ -473,6 +493,7 @@ extension.
   "factory_dir": "database/factories",
   "log_level": "info",
   "log_output": "console",
+  "log_file": "migration.log",
   "connections": {
     "primary": {
       "driver": "postgres",
@@ -493,12 +514,30 @@ extension.
 > loading a YAML file prints a deprecation warning to stderr. Migrate to JSON.
 > Run `migrator init` to scaffold a project with a ready-to-edit `migration.json`.
 
+- `default` names the connection to use. With a single connection it may be left
+  out.
+- `log_output` is `console`, `file` or `both`; `log_file` is the file the last
+  two write to (default `migration.log`).
+- `conn_max_lifetime` is a duration such as `"5m"` or `"1h30m"`; a plain number
+  is taken as nanoseconds.
+
 Values support `${ENV_VAR}` interpolation, so secrets can come from the
 environment:
 
 ```json
-"password": "${DB_PASSWORD}"
+"password": "${DB_PASSWORD}",
+"port": "${DB_PORT}"
 ```
+
+The file is parsed first and the variables are filled in afterwards, so a value
+may contain any character (quotes, backslashes, only digits) without escaping.
+Numeric fields such as `port` accept a string with a number in it. A variable
+that is not set is an error, except for the `make:*` commands, which do not use
+the connections.
+
+Without a config file the CLI reads the `GOMIGRATE_*` environment variables
+instead. If the file exists but cannot be used, the CLI reports what is wrong
+with it rather than falling back to them.
 
 ## Framework Integration
 
@@ -536,9 +575,9 @@ The pattern is always the same: open a `*sql.DB`, create a `migrator.New(db)`, r
 **`Fresh()` / `migrate:fresh`** drops every table and then runs all migrations
 in batch 1:
 
-- PostgreSQL: `DROP SCHEMA public CASCADE` followed by `CREATE SCHEMA public`.
-  Everything else in the `public` schema (views, sequences, functions, types)
-  is dropped too, and privileges granted on the schema are reset.
+- PostgreSQL: drops the current schema with `CASCADE` and creates it again.
+  Everything else in that schema (views, sequences, functions, types) is dropped
+  too, and privileges granted on the schema are reset.
 - MySQL: lists the base tables of the current database and drops each one with
   `SET FOREIGN_KEY_CHECKS = 0` on the same connection.
 - SQLite: lists the tables in `sqlite_master` and drops each one with
@@ -548,11 +587,37 @@ The connection used for the MySQL/SQLite drops is closed afterwards rather than
 returned to the pool, so the disabled foreign key checks never leak into later
 queries.
 
-Only the default schema (PostgreSQL `public`, the current MySQL database, the
-SQLite main database) is cleared. If the tracking table is schema-qualified
+Only the current schema (PostgreSQL `current_schema()`, the current MySQL
+database, the SQLite main database) is cleared. If the tracking table is schema-qualified
 (`WithTableName("app.migrations")`), Fresh also drops that table explicitly, so
 every migration runs again in batch 1; other tables in that schema are left
 alone.
+
+**PostgreSQL schema.** The current schema is the first existing one in the
+connection's `search_path`: `public` unless you set it, for example with
+`?search_path=app` in the DSN or `"options": {"search_path": "app"}` in the
+config. That is where PostgreSQL creates a table, so it is also where
+`HasTable`, `HasColumn` and the tracking table lookup search, and what `Fresh`
+clears; other schemas are left alone.
+
+**`Alter` on SQLite.** SQLite's `ALTER TABLE` can do less than that of the other
+databases. What it cannot do returns an error before any statement of that
+`Alter` is run:
+
+| In `Alter` | SQLite |
+|---|---|
+| `Foreign(...)` on a column added in the same `Alter` | Supported |
+| `Foreign(...)` on an existing column, `DropForeign(...)` | Error: recreate the table |
+| `.Primary()` / `ID()` | Error: recreate the table |
+| `.Unique()` on a new column | Created as the index `uniq_<table>_<column>` |
+
+To undo an `Alter` there, drop a column together with its foreign key using just
+`DropColumn`, and drop a `.Unique()` column's index with `DropIndex` first.
+SQLite also needs a new column to be `Nullable()` or to have a `Default`.
+
+**Migration order.** Migrations run in the order of the timestamp in their name,
+and are rolled back in the reverse order. The two name formats
+(`20260301000000_name` and `2026_03_01_000000_0001_name`) can be mixed.
 
 **Transactions.** Each migration runs in a transaction (unless it implements
 `TransactionOption`), and its row in the tracking table is written on that same
@@ -567,7 +632,8 @@ migrations small (ideally one DDL statement each) so a failure is easy to repair
 always quoted, with the delimiter escaped by doubling it: `"a""b"` on
 PostgreSQL and SQLite, `` `a``b` `` on MySQL. Names compared as values in the
 `HasTable`/`HasColumn` catalog queries are single-quoted with `'` doubled (and,
-on MySQL, `\` doubled). Any name the database accepts can therefore be used,
+on MySQL, `\` doubled), and so are string defaults and enum values. (The MySQL
+form assumes the `NO_BACKSLASH_ESCAPES` SQL mode is off, as it is by default.) Any name the database accepts can therefore be used,
 including ones containing quote characters. Because names are quoted, they are
 case-sensitive on PostgreSQL. In schema-builder names (`Create`, `Alter`,
 `HasTable`, ...) a dot is part of the name. The tracking table name
@@ -634,6 +700,44 @@ being returned to the pool, which makes the server drop the lock.
 Session-level locks need a real session: behind a transaction-pooling proxy
 (e.g. PgBouncer in `transaction` mode) connect the migrator directly to the
 database or use session pooling.
+
+## Upgrading to v1.3.0
+
+This release fixes bugs. No code has to change, but a few fixes change what
+happens in a project that already has migrations:
+
+- **PostgreSQL with a `search_path`**: `Fresh()` / `migrate:fresh` now drops and
+  recreates the *current* schema, the one the migrations create their tables in.
+  It used to drop `public` regardless. Without a `search_path` nothing changes.
+- **`UniqueIndex` in `Create`** (PostgreSQL, SQLite) now creates a unique index
+  instead of a unique constraint, so that `DropIndex` can drop it. Tables that
+  already exist keep their constraint. To drop one of those on PostgreSQL use
+  `bp.DropForeign("uniq_...")`, which issues `DROP CONSTRAINT`, or
+  `s.RawExec("ALTER TABLE ... DROP CONSTRAINT ...")`; on SQLite the table has to
+  be recreated. If a migration already drops such a constraint this way, change
+  it to `DropIndex` before running it on a new database.
+- **Mixed migration name formats**: if a project has both `20260301000000_name`
+  and `2026_01_01_000000_0001_name` migrations, they now run by timestamp;
+  previously the older format came first within a year. Migrations that were
+  applied already are not run again. If a migration relied on the old order,
+  check that a new database can still be migrated from scratch.
+- **MySQL defaults and enum values containing `\`** are now stored as written.
+  Columns that already exist keep the wrong value until you alter them.
+- **Config file errors** are now reported. An invalid `migration.json` used to be
+  ignored in favour of the `GOMIGRATE_*` variables if those were set.
+- **`log_output: "file"`** writes to `log_file` (default `migration.log`) instead
+  of a file named `file`, and `both` writes to the console as well.
+- **`db:seed --tag` / `RunByTag`** also runs untagged dependencies, instead of
+  failing with "seeder not found".
+- **`factory.NewFaker(seed)`** now also repeats UUIDs and dates. If you insert
+  rows with a fixed seed more than once, their UUIDs will collide; use a
+  different seed, or the default faker, which is random.
+- **`HookManager.RunAfter`** returns the errors of the hooks, joined. The
+  migrator logs them; before, they were lost.
+- **SQLite**: adding a foreign key to an existing column, `DropForeign`, and
+  `.Primary()` in an `Alter` now return a clear error up front. The first two
+  failed with a syntax error before, and `.Primary()` was silently ignored.
+  PostgreSQL and MySQL now add the primary key.
 
 ## Upgrading to v1.2.0
 
