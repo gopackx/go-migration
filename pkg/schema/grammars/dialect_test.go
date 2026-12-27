@@ -94,7 +94,7 @@ func TestCompileListTables(t *testing.T) {
 		grammar schema.Grammar
 		want    []string
 	}{
-		{"postgres", NewPostgresGrammar(), []string{"pg_tables", "schemaname = 'public'"}},
+		{"postgres", NewPostgresGrammar(), []string{"pg_tables", "schemaname = current_schema()"}},
 		{"mysql", NewMySQLGrammar(), []string{"information_schema.tables", "table_schema = DATABASE()", "table_type = 'BASE TABLE'"}},
 		{"sqlite", NewSQLiteGrammar(), []string{"sqlite_master", "type='table'", "NOT LIKE 'sqlite_%'"}},
 	}
@@ -117,9 +117,17 @@ func TestCompileListTables(t *testing.T) {
 
 func TestPostgres_CompileDropAllTables(t *testing.T) {
 	got := NewPostgresGrammar().CompileDropAllTables([]string{"users", "posts"})
-	want := []string{"DROP SCHEMA public CASCADE", "CREATE SCHEMA public"}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("got %q, want %q", got, want)
+	if len(got) != 1 {
+		t.Fatalf("got %d statements, want a single DO block: %q", len(got), got)
+	}
+	for _, want := range []string{
+		"DO $$ DECLARE s text := current_schema(); ",
+		"format('DROP SCHEMA %I CASCADE', s)",
+		"format('CREATE SCHEMA %I', s)",
+	} {
+		if !strings.Contains(got[0], want) {
+			t.Errorf("%q not in %q", want, got[0])
+		}
 	}
 }
 
@@ -159,6 +167,10 @@ func TestSQLite_CompileDropAllTables(t *testing.T) {
 func TestCompileDropAllTables_NoJoinedStatements(t *testing.T) {
 	for _, g := range []schema.Grammar{NewPostgresGrammar(), NewMySQLGrammar(), NewSQLiteGrammar()} {
 		for _, s := range g.CompileDropAllTables([]string{"a", "b"}) {
+			// The semicolons inside a DO $$ ... $$ block are part of one statement.
+			if strings.HasPrefix(s, "DO $$ ") && strings.HasSuffix(s, " END $$") {
+				continue
+			}
 			if strings.Contains(s, ";") {
 				t.Errorf("%T: statement contains ';': %q", g, s)
 			}

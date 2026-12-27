@@ -110,7 +110,7 @@ func TestTracker_TableExists_Qualified(t *testing.T) {
 		{"sqlite qualified", grammars.NewSQLiteGrammar(), "app.migrations",
 			`SELECT COUNT(*) FROM "app".sqlite_master WHERE type='table' AND name='migrations'`},
 		{"postgres plain", grammars.NewPostgresGrammar(), "migrations",
-			"SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'migrations'"},
+			"SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'migrations'"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -133,7 +133,7 @@ func TestTracker_TableExists_Qualified(t *testing.T) {
 }
 
 // Fresh drops a schema-qualified tracking table explicitly: PostgreSQL's
-// drop-all only recreates the public schema, so the tracking table in "app"
+// drop-all only recreates the current schema, so the tracking table in "app"
 // would otherwise survive and Up would find nothing pending.
 func TestFresh_QualifiedTrackingTable_IsDropped(t *testing.T) {
 	db, mock, err := sqlmock.New()
@@ -152,10 +152,9 @@ func TestFresh_QualifiedTrackingTable_IsDropped(t *testing.T) {
 	mock.ExpectQuery(exact("SELECT pg_try_advisory_lock(hashtext($1))")).
 		WithArgs("go-migration:app.migrations").
 		WillReturnRows(sqlmock.NewRows([]string{"lock"}).AddRow(true))
-	mock.ExpectQuery(exact("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")).
+	mock.ExpectQuery(exact("SELECT tablename FROM pg_tables WHERE schemaname = current_schema()")).
 		WillReturnRows(sqlmock.NewRows([]string{"tablename"}).AddRow("users"))
-	mock.ExpectExec(exact("DROP SCHEMA public CASCADE")).WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectExec(exact("CREATE SCHEMA public")).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`^DO \$\$ .*DROP SCHEMA.*CREATE SCHEMA.* \$\$$`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(exact(`DROP TABLE IF EXISTS "app"."migrations"`)).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`CREATE TABLE IF NOT EXISTS "app"\."migrations" \(`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(exact(`SELECT migration, batch, created_at FROM "app"."migrations" ORDER BY migration ASC`)).

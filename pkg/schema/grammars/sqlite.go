@@ -45,57 +45,90 @@ func (g *SQLiteGrammar) CompileCreate(bp *schema.Blueprint) ([]string, error) {
 		parts = append(parts, fmt.Sprintf("PRIMARY KEY (%s)", strings.Join(pkCols, ", ")))
 	}
 
-	// Compile indexes as separate constraints for unique indexes
+	// Compile foreign keys
+	for _, fk := range bp.ForeignKeys() {
+		parts = append(parts, fmt.Sprintf("CONSTRAINT %s FOREIGN KEY (%s) %s",
+			quote(fk.Name), quote(fk.Column), g.compileReferences(fk)))
+	}
+
+	stmts := []string{fmt.Sprintf("CREATE TABLE %s (%s)", quote(bp.Table()), strings.Join(parts, ", "))}
+
+	// Emit one CREATE INDEX statement per index, to be executed separately.
+	// Unique indexes are created the same way rather than as a table
+	// constraint, because SQLite cannot drop a constraint
+	// (Blueprint.DropIndex).
+	indexes, err := g.compileIndexes(bp)
+	if err != nil {
+		return nil, err
+	}
+	return append(stmts, indexes...), nil
+}
+
+// compileIndexes generates the CREATE INDEX statement of every index in bp.
+func (g *SQLiteGrammar) compileIndexes(bp *schema.Blueprint) ([]string, error) {
+	var stmts []string
 	for _, idx := range bp.Indexes() {
+		create := "CREATE INDEX"
 		switch idx.Type {
 		case schema.IndexFulltext:
 			return nil, fmt.Errorf("fulltext indexes are not supported by SQLite")
 		case schema.IndexSpatial:
 			return nil, fmt.Errorf("spatial indexes are not supported by SQLite")
 		case schema.IndexUnique:
-			quotedCols := quoteSlice(idx.Columns)
-			parts = append(parts, fmt.Sprintf("CONSTRAINT %s UNIQUE (%s)", quote(idx.Name), strings.Join(quotedCols, ", ")))
+			create = "CREATE UNIQUE INDEX"
 		}
+		stmts = append(stmts, fmt.Sprintf("%s %s ON %s (%s)",
+			create, quote(idx.Name), quote(bp.Table()), strings.Join(quoteSlice(idx.Columns), ", ")))
 	}
-
-	// Compile foreign keys
-	for _, fk := range bp.ForeignKeys() {
-		fkSQL := g.compileForeignKey(fk)
-		parts = append(parts, fkSQL)
-	}
-
-	stmts := []string{fmt.Sprintf("CREATE TABLE %s (%s)", quote(bp.Table()), strings.Join(parts, ", "))}
-
-	// Non-unique indexes cannot be declared inline in SQLite; emit one
-	// CREATE INDEX statement each, to be executed separately.
-	for _, idx := range bp.Indexes() {
-		switch idx.Type {
-		case schema.IndexFulltext:
-			return nil, fmt.Errorf("fulltext indexes are not supported by SQLite")
-		case schema.IndexSpatial:
-			return nil, fmt.Errorf("spatial indexes are not supported by SQLite")
-		case schema.IndexRegular:
-			quotedCols := quoteSlice(idx.Columns)
-			stmts = append(stmts, fmt.Sprintf("CREATE INDEX %s ON %s (%s)", quote(idx.Name), quote(bp.Table()), strings.Join(quotedCols, ", ")))
-		}
-	}
-
 	return stmts, nil
 }
 
 // CompileAlter generates ALTER TABLE statements from the given Blueprint.
-// SQLite has limited ALTER TABLE support: only ADD COLUMN is fully supported.
+//
+// SQLite's ALTER TABLE is limited. A foreign key can only be added together
+// with its column, and a primary key cannot be added, nor a foreign key
+// dropped, at all: for those an error is returned, before anything has been
+// executed.
 func (g *SQLiteGrammar) CompileAlter(bp *schema.Blueprint) ([]string, error) {
 	var stmts []string
 	table := quote(bp.Table())
 
+	// Foreign keys by the column they are declared on.
+	foreignKeys := make(map[string][]schema.ForeignKeyDefinition)
+	for _, fk := range bp.ForeignKeys() {
+		foreignKeys[fk.Column] = append(foreignKeys[fk.Column], fk)
+	}
+
 	// Add new columns
+	var uniqueIndexes []string
 	for _, col := range bp.Columns() {
+		if col.IsPrimary {
+			return nil, fmt.Errorf("column %q: SQLite cannot add a primary key to an existing table", col.Name)
+		}
+		if col.IsUnique {
+			// SQLite cannot add a UNIQUE column; add an index instead, named
+			// like UniqueIndex would name it.
+			col.IsUnique = false
+			if name := "uniq_" + bp.Table() + "_" + col.Name; !hasIndexNamed(bp, name) {
+				uniqueIndexes = append(uniqueIndexes, fmt.Sprintf("CREATE UNIQUE INDEX %s ON %s (%s)", quote(name), table, quote(col.Name)))
+			}
+		}
 		colSQL, err := g.compileColumnDef(col)
 		if err != nil {
 			return nil, err
 		}
+		for _, fk := range foreignKeys[col.Name] {
+			colSQL += fmt.Sprintf(" CONSTRAINT %s %s", quote(fk.Name), g.compileReferences(fk))
+		}
+		delete(foreignKeys, col.Name)
 		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s", table, colSQL))
+	}
+
+	// What is left is on an existing column.
+	for _, fk := range bp.ForeignKeys() {
+		if _, left := foreignKeys[fk.Column]; left {
+			return nil, fmt.Errorf("foreign key %q: SQLite cannot add a foreign key to the existing column %q, only to a column added in the same Alter", fk.Name, fk.Column)
+		}
 	}
 
 	// Process commands
@@ -108,35 +141,27 @@ func (g *SQLiteGrammar) CompileAlter(bp *schema.Blueprint) ([]string, error) {
 		case schema.CommandDropIndex:
 			stmts = append(stmts, fmt.Sprintf("DROP INDEX %s", quote(cmd.Name)))
 		case schema.CommandDropForeign:
-			// SQLite does not support dropping foreign keys directly;
-			// emit the statement for compatibility but it may not work on all versions.
-			stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s", table, quote(cmd.Name)))
+			return nil, fmt.Errorf("foreign key %q: SQLite cannot drop a foreign key; recreate the table without it", cmd.Name)
 		}
 	}
 
 	// Add new indexes
+	indexes, err := g.compileIndexes(bp)
+	if err != nil {
+		return nil, err
+	}
+	stmts = append(stmts, uniqueIndexes...)
+	return append(stmts, indexes...), nil
+}
+
+// hasIndexNamed reports whether bp declares an index with the given name.
+func hasIndexNamed(bp *schema.Blueprint, name string) bool {
 	for _, idx := range bp.Indexes() {
-		switch idx.Type {
-		case schema.IndexFulltext:
-			return nil, fmt.Errorf("fulltext indexes are not supported by SQLite")
-		case schema.IndexSpatial:
-			return nil, fmt.Errorf("spatial indexes are not supported by SQLite")
-		case schema.IndexUnique:
-			quotedCols := quoteSlice(idx.Columns)
-			stmts = append(stmts, fmt.Sprintf("CREATE UNIQUE INDEX %s ON %s (%s)", quote(idx.Name), table, strings.Join(quotedCols, ", ")))
-		default:
-			quotedCols := quoteSlice(idx.Columns)
-			stmts = append(stmts, fmt.Sprintf("CREATE INDEX %s ON %s (%s)", quote(idx.Name), table, strings.Join(quotedCols, ", ")))
+		if idx.Name == name {
+			return true
 		}
 	}
-
-	// Add new foreign keys
-	for _, fk := range bp.ForeignKeys() {
-		fkSQL := g.compileForeignKey(fk)
-		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s ADD %s", table, fkSQL))
-	}
-
-	return stmts, nil
+	return false
 }
 
 // CompileDrop generates a DROP TABLE statement.
@@ -262,7 +287,7 @@ func (g *SQLiteGrammar) CompileColumnType(col schema.ColumnDefinition) (string, 
 		}
 		quoted := make([]string, len(col.AllowedValues))
 		for i, v := range col.AllowedValues {
-			quoted[i] = fmt.Sprintf("'%s'", strings.ReplaceAll(v, "'", "''"))
+			quoted[i] = quoteString(v)
 		}
 		return fmt.Sprintf(`TEXT CHECK (%s IN (%s))`, quote(col.Name), strings.Join(quoted, ",")), nil
 	case schema.TypeChar:
@@ -320,11 +345,10 @@ func (g *SQLiteGrammar) compileColumnDef(col schema.ColumnDefinition) (string, e
 	return sb.String(), nil
 }
 
-// compileForeignKey compiles a foreign key constraint into SQL.
-func (g *SQLiteGrammar) compileForeignKey(fk schema.ForeignKeyDefinition) string {
+// compileReferences compiles the REFERENCES clause of a foreign key.
+func (g *SQLiteGrammar) compileReferences(fk schema.ForeignKeyDefinition) string {
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("CONSTRAINT %s FOREIGN KEY (%s) REFERENCES %s (%s)",
-		quote(fk.Name), quote(fk.Column), quote(fk.RefTable), quote(fk.RefColumn)))
+	sb.WriteString(fmt.Sprintf("REFERENCES %s (%s)", quote(fk.RefTable), quote(fk.RefColumn)))
 
 	if fk.OnDelete != "" {
 		sb.WriteString(fmt.Sprintf(" ON DELETE %s", fk.OnDelete))

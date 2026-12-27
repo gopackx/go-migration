@@ -37,51 +37,73 @@ func (g *PostgresGrammar) CompileCreate(bp *schema.Blueprint) ([]string, error) 
 		parts = append(parts, colSQL)
 	}
 
-	// Collect primary key columns
-	var pkCols []string
-	for _, col := range columns {
-		if col.IsPrimary {
-			pkCols = append(pkCols, quote(col.Name))
-		}
-	}
-	if len(pkCols) > 0 {
-		parts = append(parts, fmt.Sprintf("PRIMARY KEY (%s)", strings.Join(pkCols, ", ")))
+	if pk := primaryKeyColumns(columns); len(pk) > 0 {
+		parts = append(parts, fmt.Sprintf("PRIMARY KEY (%s)", strings.Join(quoteSlice(pk), ", ")))
 	}
 
-	// Compile indexes as separate constraints for unique indexes
-	for _, idx := range bp.Indexes() {
-		if idx.Type == schema.IndexUnique {
-			quotedCols := quoteSlice(idx.Columns)
-			parts = append(parts, fmt.Sprintf("CONSTRAINT %s UNIQUE (%s)", quote(idx.Name), strings.Join(quotedCols, ", ")))
-		}
-	}
-
-	// Compile foreign keys
+	// Compile foreign keys. One that references a unique index of this same
+	// table can only be added once that index exists.
+	var deferred []string
 	for _, fk := range bp.ForeignKeys() {
-		fkSQL := g.compileForeignKey(fk)
-		parts = append(parts, fkSQL)
+		if fk.RefTable == bp.Table() && hasUniqueIndex(bp, fk.RefColumn) {
+			deferred = append(deferred, fmt.Sprintf("ALTER TABLE %s ADD %s", quote(bp.Table()), g.compileForeignKey(fk)))
+			continue
+		}
+		parts = append(parts, g.compileForeignKey(fk))
 	}
 
 	stmts := []string{fmt.Sprintf("CREATE TABLE %s (%s)", quote(bp.Table()), strings.Join(parts, ", "))}
 
-	// Non-unique indexes cannot be declared inline in PostgreSQL; emit one
-	// CREATE INDEX statement each, to be executed separately.
+	// Indexes cannot be declared inline in PostgreSQL; emit one CREATE INDEX
+	// statement each, to be executed separately. Unique indexes are created the
+	// same way rather than as a table constraint, because DROP INDEX
+	// (Blueprint.DropIndex) refuses to drop the index of a constraint.
 	for _, idx := range bp.Indexes() {
-		switch idx.Type {
-		case schema.IndexRegular:
-			quotedCols := quoteSlice(idx.Columns)
-			stmts = append(stmts, fmt.Sprintf("CREATE INDEX %s ON %s (%s)", quote(idx.Name), quote(bp.Table()), strings.Join(quotedCols, ", ")))
-		case schema.IndexFulltext:
-			for _, col := range idx.Columns {
-				stmts = append(stmts, fmt.Sprintf("CREATE INDEX %s ON %s USING GIN (to_tsvector('english', %s))", quote(idx.Name), quote(bp.Table()), quote(col)))
-			}
-		case schema.IndexSpatial:
-			quotedCols := quoteSlice(idx.Columns)
-			stmts = append(stmts, fmt.Sprintf("CREATE INDEX %s ON %s USING GIST (%s)", quote(idx.Name), quote(bp.Table()), strings.Join(quotedCols, ", ")))
-		}
+		stmts = append(stmts, g.compileIndex(bp.Table(), idx))
 	}
 
-	return stmts, nil
+	return append(stmts, deferred...), nil
+}
+
+// hasUniqueIndex reports whether bp declares a UniqueIndex on just column.
+func hasUniqueIndex(bp *schema.Blueprint, column string) bool {
+	for _, idx := range bp.Indexes() {
+		if idx.Type == schema.IndexUnique && len(idx.Columns) == 1 && idx.Columns[0] == column {
+			return true
+		}
+	}
+	return false
+}
+
+// compileIndex generates the CREATE INDEX statement for one index.
+func (g *PostgresGrammar) compileIndex(table string, idx schema.IndexDefinition) string {
+	create, method, cols := "CREATE INDEX", "", quoteSlice(idx.Columns)
+	switch idx.Type {
+	case schema.IndexUnique:
+		create = "CREATE UNIQUE INDEX"
+	case schema.IndexFulltext:
+		// One multicolumn GIN index with a text search vector per column. It
+		// serves a search on any of the columns, and unlike a concatenation of
+		// the vectors it still finds a row in which another column is NULL.
+		method = " USING GIN"
+		for i, col := range cols {
+			cols[i] = fmt.Sprintf("to_tsvector('english', %s)", col)
+		}
+	case schema.IndexSpatial:
+		method = " USING GIST"
+	}
+	return fmt.Sprintf("%s %s ON %s%s (%s)", create, quote(idx.Name), quote(table), method, strings.Join(cols, ", "))
+}
+
+// primaryKeyColumns returns the names of the columns marked Primary.
+func primaryKeyColumns(columns []schema.ColumnDefinition) []string {
+	var names []string
+	for _, col := range columns {
+		if col.IsPrimary {
+			names = append(names, col.Name)
+		}
+	}
+	return names
 }
 
 // CompileAlter generates ALTER TABLE statements from the given Blueprint.
@@ -112,21 +134,15 @@ func (g *PostgresGrammar) CompileAlter(bp *schema.Blueprint) ([]string, error) {
 		}
 	}
 
+	// Add the primary key, after the commands so that the previous primary key
+	// column can be dropped in the same Alter.
+	if pk := primaryKeyColumns(bp.Columns()); len(pk) > 0 {
+		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s ADD PRIMARY KEY (%s)", table, strings.Join(quoteSlice(pk), ", ")))
+	}
+
 	// Add new indexes
 	for _, idx := range bp.Indexes() {
-		quotedCols := quoteSlice(idx.Columns)
-		switch idx.Type {
-		case schema.IndexUnique:
-			stmts = append(stmts, fmt.Sprintf("CREATE UNIQUE INDEX %s ON %s (%s)", quote(idx.Name), table, strings.Join(quotedCols, ", ")))
-		case schema.IndexFulltext:
-			for _, col := range idx.Columns {
-				stmts = append(stmts, fmt.Sprintf("CREATE INDEX %s ON %s USING GIN (to_tsvector('english', %s))", quote(idx.Name), table, quote(col)))
-			}
-		case schema.IndexSpatial:
-			stmts = append(stmts, fmt.Sprintf("CREATE INDEX %s ON %s USING GIST (%s)", quote(idx.Name), table, strings.Join(quotedCols, ", ")))
-		default:
-			stmts = append(stmts, fmt.Sprintf("CREATE INDEX %s ON %s (%s)", quote(idx.Name), table, strings.Join(quotedCols, ", ")))
-		}
+		stmts = append(stmts, g.compileIndex(bp.Table(), idx))
 	}
 
 	// Add new foreign keys
@@ -153,9 +169,11 @@ func (g *PostgresGrammar) CompileRename(from, to string) string {
 	return fmt.Sprintf("ALTER TABLE %s RENAME TO %s", quote(from), quote(to))
 }
 
-// CompileHasTable generates a query to check if a table exists.
+// CompileHasTable generates a query to check if a table exists in the current
+// schema: the first existing schema of the connection's search_path, "public"
+// by default, which is where CREATE TABLE creates it.
 func (g *PostgresGrammar) CompileHasTable(table string) string {
-	return fmt.Sprintf("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name = %s", quoteString(table))
+	return fmt.Sprintf("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = %s", quoteString(table))
 }
 
 // CompileHasTableIn generates a query to check if a table exists in the given
@@ -164,22 +182,31 @@ func (g *PostgresGrammar) CompileHasTableIn(schemaName, table string) string {
 	return fmt.Sprintf("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = %s AND table_name = %s", quoteString(schemaName), quoteString(table))
 }
 
-// CompileHasColumn generates a query to check if a column exists in a table.
+// CompileHasColumn generates a query to check if a column exists in a table of
+// the current schema (see CompileHasTable).
 func (g *PostgresGrammar) CompileHasColumn(table, column string) string {
-	return fmt.Sprintf("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = %s AND column_name = %s", quoteString(table), quoteString(column))
+	return fmt.Sprintf("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = %s AND column_name = %s", quoteString(table), quoteString(column))
 }
 
-// CompileListTables generates a query listing all tables in the public schema.
+// CompileListTables generates a query listing all tables in the current schema
+// (see CompileHasTable).
 func (g *PostgresGrammar) CompileListTables() string {
-	return "SELECT tablename FROM pg_tables WHERE schemaname = 'public'"
+	return "SELECT tablename FROM pg_tables WHERE schemaname = current_schema()"
 }
 
-// CompileDropAllTables generates statements to drop all tables by dropping and
-// recreating the public schema. The table list is not needed and is ignored.
+// CompileDropAllTables generates the statement that drops all tables by
+// dropping and recreating the current schema (see CompileHasTable), so that no
+// other schema is touched. It is a single DO block, because once the schema is
+// gone current_schema() no longer names it; being one statement also means
+// that the schema is kept if it cannot be created again. The table list is not
+// needed and is ignored.
 func (g *PostgresGrammar) CompileDropAllTables(tables []string) []string {
 	return []string{
-		"DROP SCHEMA public CASCADE",
-		"CREATE SCHEMA public",
+		"DO $$ DECLARE s text := current_schema(); BEGIN" +
+			" IF s IS NULL THEN RAISE EXCEPTION 'no schema in the search_path exists'; END IF;" +
+			" EXECUTE format('DROP SCHEMA %I CASCADE', s);" +
+			" EXECUTE format('CREATE SCHEMA %I', s);" +
+			" END $$",
 	}
 }
 
@@ -269,7 +296,7 @@ func (g *PostgresGrammar) CompileColumnType(col schema.ColumnDefinition) (string
 		}
 		quoted := make([]string, len(col.AllowedValues))
 		for i, v := range col.AllowedValues {
-			quoted[i] = fmt.Sprintf("'%s'", strings.ReplaceAll(v, "'", "''"))
+			quoted[i] = quoteString(v)
 		}
 		return fmt.Sprintf(`VARCHAR(255) CHECK (%s IN (%s))`, quote(col.Name), strings.Join(quoted, ",")), nil
 	case schema.TypeChar:
@@ -343,10 +370,9 @@ func quote(name string) string {
 	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
 }
 
-// quoteString returns s as a single-quoted SQL string literal, doubling any
-// embedded single quote. It is used where a name is compared as a value
-// (e.g. information_schema lookups) on PostgreSQL and SQLite, which treat
-// backslashes in string literals literally.
+// quoteString returns s as a single-quoted SQL string literal for PostgreSQL
+// and SQLite, doubling any embedded single quote. A backslash is an ordinary
+// character there; for MySQL use mysqlQuoteString.
 func quoteString(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
 }
@@ -360,13 +386,14 @@ func quoteSlice(names []string) []string {
 	return quoted
 }
 
-// formatDefault formats a default value for SQL.
+// formatDefault formats a default value for PostgreSQL and SQLite; for MySQL
+// use mysqlFormatDefault.
 func formatDefault(value any) string {
 	switch v := value.(type) {
 	case schema.RawExpression:
 		return v.Expression
 	case string:
-		return fmt.Sprintf("'%s'", strings.ReplaceAll(v, "'", "''"))
+		return quoteString(v)
 	case bool:
 		if v {
 			return "TRUE"

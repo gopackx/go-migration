@@ -109,8 +109,8 @@ func TestCompileHasTableAndColumn_EscapeSingleQuotes(t *testing.T) {
 	}{
 		{
 			"postgres", NewPostgresGrammar(),
-			"SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'o''brien'",
-			"SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'o''brien' AND column_name = 'it''s'",
+			"SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'o''brien'",
+			"SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'o''brien' AND column_name = 'it''s'",
 		},
 		{
 			"mysql", NewMySQLGrammar(),
@@ -160,6 +160,33 @@ func TestCompileHasTable_Backslash(t *testing.T) {
 	}
 	if got := NewSQLiteGrammar().CompileHasTable(`a\b`); !strings.HasSuffix(got, `name='a\b'`) {
 		t.Errorf("sqlite: %s", got)
+	}
+}
+
+// The same goes for string defaults and enum values.
+func TestDefaultAndEnum_Backslash(t *testing.T) {
+	bp := schema.NewBlueprint("t")
+	bp.String("path", 50).Default(`C:\temp\it's\`)
+	bp.Enum("kind", []string{`App\User`, `end\`})
+
+	const plain = `'C:\temp\it''s\'`
+	for name, c := range map[string]struct {
+		g    schema.Grammar
+		want []string
+	}{
+		"mysql":    {NewMySQLGrammar(), []string{`DEFAULT 'C:\\temp\\it''s\\'`, `ENUM('App\\User','end\\')`}},
+		"postgres": {NewPostgresGrammar(), []string{"DEFAULT " + plain, `IN ('App\User','end\')`}},
+		"sqlite":   {NewSQLiteGrammar(), []string{"DEFAULT " + plain, `IN ('App\User','end\')`}},
+	} {
+		stmts, err := c.g.CompileCreate(bp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range c.want {
+			if !strings.Contains(stmts[0], want) {
+				t.Errorf("%s: %s not in %s", name, want, stmts[0])
+			}
+		}
 	}
 }
 

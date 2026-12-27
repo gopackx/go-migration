@@ -390,9 +390,9 @@ func TestCompileCreate_WithIndexes(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	// Unique index should be inline as CONSTRAINT
-	if !strings.Contains(sql, `CONSTRAINT "uniq_users_email" UNIQUE ("email")`) {
-		t.Errorf("%q not in %q", `CONSTRAINT "uniq_users_email" UNIQUE ("email")`, sql)
+	// A unique index is a separate statement too, so that DropIndex can drop it
+	if !strings.Contains(sql, `CREATE UNIQUE INDEX "uniq_users_email" ON "users" ("email")`) {
+		t.Errorf("%q not in %q", `CREATE UNIQUE INDEX "uniq_users_email" ON "users" ("email")`, sql)
 	}
 	// Non-unique index should be a separate CREATE INDEX statement
 	if !strings.Contains(sql, `CREATE INDEX "idx_users_name" ON "users" ("name")`) {
@@ -662,8 +662,8 @@ func TestCompileHasTable(t *testing.T) {
 	if !strings.Contains(sql, "table_name = 'users'") {
 		t.Errorf("%q not in %q", "table_name = 'users'", sql)
 	}
-	if !strings.Contains(sql, "table_schema = 'public'") {
-		t.Errorf("%q not in %q", "table_schema = 'public'", sql)
+	if !strings.Contains(sql, "table_schema = current_schema()") {
+		t.Errorf("%q not in %q", "table_schema = current_schema()", sql)
 	}
 }
 
@@ -681,8 +681,8 @@ func TestCompileHasColumn(t *testing.T) {
 	if !strings.Contains(sql, "column_name = 'email'") {
 		t.Errorf("%q not in %q", "column_name = 'email'", sql)
 	}
-	if !strings.Contains(sql, "table_schema = 'public'") {
-		t.Errorf("%q not in %q", "table_schema = 'public'", sql)
+	if !strings.Contains(sql, "table_schema = current_schema()") {
+		t.Errorf("%q not in %q", "table_schema = current_schema()", sql)
 	}
 }
 

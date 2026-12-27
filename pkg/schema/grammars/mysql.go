@@ -34,15 +34,8 @@ func (g *MySQLGrammar) CompileCreate(bp *schema.Blueprint) ([]string, error) {
 		parts = append(parts, colSQL)
 	}
 
-	// Collect primary key columns
-	var pkCols []string
-	for _, col := range columns {
-		if col.IsPrimary {
-			pkCols = append(pkCols, mysqlQuote(col.Name))
-		}
-	}
-	if len(pkCols) > 0 {
-		parts = append(parts, fmt.Sprintf("PRIMARY KEY (%s)", strings.Join(pkCols, ", ")))
+	if pk := primaryKeyColumns(columns); len(pk) > 0 {
+		parts = append(parts, fmt.Sprintf("PRIMARY KEY (%s)", strings.Join(mysqlQuoteSlice(pk), ", ")))
 	}
 
 	// Compile indexes
@@ -76,12 +69,27 @@ func (g *MySQLGrammar) CompileAlter(bp *schema.Blueprint) ([]string, error) {
 	table := mysqlQuote(bp.Table())
 
 	// Add new columns
+	var adds []string
+	autoIncrement := false
 	for _, col := range bp.Columns() {
 		colSQL, err := g.compileColumnDef(col)
 		if err != nil {
 			return nil, err
 		}
-		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s", table, colSQL))
+		adds = append(adds, "ADD COLUMN "+colSQL)
+		autoIncrement = autoIncrement || col.IsAutoIncrement
+	}
+	var addPrimary string
+	if pk := primaryKeyColumns(bp.Columns()); len(pk) > 0 {
+		addPrimary = fmt.Sprintf("ADD PRIMARY KEY (%s)", strings.Join(mysqlQuoteSlice(pk), ", "))
+	}
+	if addPrimary != "" && autoIncrement {
+		// MySQL only accepts an AUTO_INCREMENT column together with its key.
+		adds = []string{strings.Join(append(adds, addPrimary), ", ")}
+		addPrimary = ""
+	}
+	for _, add := range adds {
+		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s %s", table, add))
 	}
 
 	// Process commands
@@ -96,6 +104,12 @@ func (g *MySQLGrammar) CompileAlter(bp *schema.Blueprint) ([]string, error) {
 		case schema.CommandDropForeign:
 			stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s DROP FOREIGN KEY %s", table, mysqlQuote(cmd.Name)))
 		}
+	}
+
+	// Add the primary key, after the commands so that the previous primary key
+	// column can be dropped in the same Alter.
+	if addPrimary != "" {
+		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s %s", table, addPrimary))
 	}
 
 	// Add new indexes
@@ -268,7 +282,7 @@ func (g *MySQLGrammar) CompileColumnType(col schema.ColumnDefinition) (string, e
 		}
 		quoted := make([]string, len(col.AllowedValues))
 		for i, v := range col.AllowedValues {
-			quoted[i] = fmt.Sprintf("'%s'", strings.ReplaceAll(v, "'", "''"))
+			quoted[i] = mysqlQuoteString(v)
 		}
 		return fmt.Sprintf("ENUM(%s)", strings.Join(quoted, ",")), nil
 	case schema.TypeChar:
@@ -307,7 +321,7 @@ func (g *MySQLGrammar) compileColumnDef(col schema.ColumnDefinition) (string, er
 	}
 
 	if col.DefaultValue != nil {
-		sb.WriteString(fmt.Sprintf(" DEFAULT %s", formatDefault(col.DefaultValue)))
+		sb.WriteString(fmt.Sprintf(" DEFAULT %s", mysqlFormatDefault(col.DefaultValue)))
 	}
 
 	if col.IsUnique {
@@ -342,11 +356,19 @@ func mysqlQuote(name string) string {
 // mysqlQuoteString returns s as a single-quoted MySQL string literal. Single
 // quotes are doubled, and so are backslashes, since MySQL treats a backslash
 // in a string literal as an escape character (unless the NO_BACKSLASH_ESCAPES
-// SQL mode is set, in which case a name containing a backslash will not
-// match).
+// SQL mode is set, in which case the value gets two backslashes).
 func mysqlQuoteString(s string) string {
 	s = strings.ReplaceAll(s, `\`, `\\`)
 	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}
+
+// mysqlFormatDefault formats a default value for MySQL, where string literals
+// need their backslashes escaped too.
+func mysqlFormatDefault(value any) string {
+	if s, ok := value.(string); ok {
+		return mysqlQuoteString(s)
+	}
+	return formatDefault(value)
 }
 
 // mysqlQuoteSlice quotes each element in a string slice with backticks.

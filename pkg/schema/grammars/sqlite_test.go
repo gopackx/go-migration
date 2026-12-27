@@ -2,6 +2,7 @@ package grammars
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -386,8 +387,8 @@ func TestSQLite_CompileCreate_WithIndexes(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	if !strings.Contains(sql, `CONSTRAINT "uniq_users_email" UNIQUE ("email")`) {
-		t.Errorf("%q not in %q", `CONSTRAINT "uniq_users_email" UNIQUE ("email")`, sql)
+	if !strings.Contains(sql, `CREATE UNIQUE INDEX "uniq_users_email" ON "users" ("email")`) {
+		t.Errorf("%q not in %q", `CREATE UNIQUE INDEX "uniq_users_email" ON "users" ("email")`, sql)
 	}
 	if !strings.Contains(sql, `CREATE INDEX "idx_users_name" ON "users" ("name")`) {
 		t.Errorf("%q not in %q", `CREATE INDEX "idx_users_name" ON "users" ("name")`, sql)
@@ -640,20 +641,71 @@ func TestSQLite_CompileAlter_AddUniqueIndex(t *testing.T) {
 func TestSQLite_CompileAlter_AddForeignKey(t *testing.T) {
 	g := newSQLiteGrammar()
 	bp := schema.NewBlueprint("posts")
+	bp.BigInteger("user_id").Nullable()
 	bp.Foreign("user_id").References("id").On("users").OnDeleteAction("CASCADE")
 
 	stmts, err := g.CompileAlter(bp)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if len(stmts) != 1 {
-		t.Fatalf("len = %d, want %d", len(stmts), 1)
+	want := []string{`ALTER TABLE "posts" ADD COLUMN "user_id" INTEGER CONSTRAINT "fk_posts_user_id" REFERENCES "users" ("id") ON DELETE CASCADE`}
+	if !slices.Equal(stmts, want) {
+		t.Errorf("got %q, want %q", stmts, want)
 	}
-	if !strings.Contains(stmts[0], `ALTER TABLE "posts" ADD CONSTRAINT "fk_posts_user_id"`) {
-		t.Errorf("%q not in %q", `ALTER TABLE "posts" ADD CONSTRAINT "fk_posts_user_id"`, stmts[0])
+}
+
+func TestSQLite_CompileAlter_UniqueColumn(t *testing.T) {
+	bp := schema.NewBlueprint("posts")
+	bp.String("slug", 100).Nullable().Unique()
+
+	stmts, err := newSQLiteGrammar().CompileAlter(bp)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
 	}
-	if !strings.Contains(stmts[0], `FOREIGN KEY ("user_id") REFERENCES "users" ("id") ON DELETE CASCADE`) {
-		t.Errorf("%q not in %q", `FOREIGN KEY ("user_id") REFERENCES "users" ("id") ON DELETE CASCADE`, stmts[0])
+	want := []string{
+		`ALTER TABLE "posts" ADD COLUMN "slug" TEXT`,
+		`CREATE UNIQUE INDEX "uniq_posts_slug" ON "posts" ("slug")`,
+	}
+	if !slices.Equal(stmts, want) {
+		t.Errorf("got %q, want %q", stmts, want)
+	}
+
+	// An explicit UniqueIndex on the column has the same name; one is enough.
+	bp.UniqueIndex("slug")
+	if stmts, err = newSQLiteGrammar().CompileAlter(bp); err != nil || !slices.Equal(stmts, want) {
+		t.Errorf("with UniqueIndex: got %q, %v, want %q", stmts, err, want)
+	}
+}
+
+// What SQLite cannot do is refused before any statement is run, so that a
+// migration without a transaction does not stop halfway.
+func TestSQLite_CompileAlter_Unsupported(t *testing.T) {
+	for name, c := range map[string]struct {
+		alter func(bp *schema.Blueprint)
+		want  string
+	}{
+		"foreign key on an existing column": {
+			func(bp *schema.Blueprint) { bp.Foreign("user_id").References("id").On("users") },
+			`SQLite cannot add a foreign key to the existing column "user_id"`,
+		},
+		"drop foreign key": {
+			func(bp *schema.Blueprint) { bp.DropForeign("fk_posts_user_id") },
+			`foreign key "fk_posts_user_id": SQLite cannot drop a foreign key`,
+		},
+		"primary key": {
+			func(bp *schema.Blueprint) { bp.BigInteger("k").Primary() },
+			`column "k": SQLite cannot add a primary key`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bp := schema.NewBlueprint("posts")
+			bp.String("other", 10).Nullable()
+			c.alter(bp)
+			stmts, err := newSQLiteGrammar().CompileAlter(bp)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("got %q, %v, want error %q", stmts, err, c.want)
+			}
+		})
 	}
 }
 
