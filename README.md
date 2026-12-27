@@ -141,6 +141,10 @@ bp.Timestamp("created_at").DefaultRaw("CURRENT_TIMESTAMP")
 bp.UUID("id").DefaultRaw("gen_random_uuid()")
 ```
 
+> `.Default(value)` takes strings, numbers, booleans, types based on them,
+> `time.Time`, `[]byte`, pointers and `driver.Valuer`s. On MySQL a default on a
+> `Text`, `JSON` or `Binary` column needs version 8.0.13 or later.
+
 > `.Unsigned()` is only emitted by MySQL (`INT UNSIGNED`). PostgreSQL and SQLite
 > have no unsigned types, so the modifier is silently ignored on those grammars —
 > add a `CHECK (col >= 0)` constraint yourself if you need it.
@@ -181,7 +185,7 @@ m.Register("20260101120000_create_users", &CreateUsersTable{})
 
 m.Up()              // Run all pending migrations
 m.Rollback(0)       // Rollback last batch
-m.Rollback(3)       // Rollback last 3 migrations
+m.Rollback(3)       // Rollback last 3 migrations, the last batch first
 m.Reset()           // Rollback all migrations
 m.Refresh()         // Reset + Up
 m.Fresh()           // Drop all tables + Up (requires grammar)
@@ -419,7 +423,7 @@ Available commands:
 
 | Command | Description |
 |---|---|
-| `init` | Scaffold a new project (`migration.json`, `cmd/migrator/main.go`, directories) |
+| `init` | Scaffold a new project (`migration.json`, `cmd/migrator/main.go`, directories with a `doc.go`) |
 | `migrate` | Run all pending migrations (`--dry-run`) |
 | `migrate:rollback` | Rollback last batch (use `--step N` for N migrations; `--dry-run`) |
 | `migrate:reset` | Rollback all migrations (`--force`, `--dry-run`) |
@@ -434,6 +438,12 @@ Available commands:
 | `db:seed:rollback` | Roll back one seeder (`--class`, seeder must implement `Rollback`) |
 | `db:seed:truncate` | Delete all rows from a table (`--table`) |
 | `version` | Show the go-migration version (also `--version`) |
+
+Only the `make:*` commands take an argument, one name. Any other argument is an
+error: write `migrate:rollback --step=2`, not `migrate:rollback 2`.
+
+The migration commands print a line for each migration, `Migrated:    <name> (12ms)`
+or `Rolled back: <name> (4ms)`, or `Nothing to migrate.` / `Nothing to roll back.`
 
 `version` needs neither a config file nor a database. In your own binary built
 around `app.Run()` it shows the version of the go-migration module in your
@@ -459,7 +469,10 @@ until ./migrator migrate:status --check; do sleep 5; done
 
 Names passed to `make:migration`, `make:seeder` and `make:factory` must be lower
 snake_case (`^[a-z][a-z0-9_]*$`, e.g. `create_orders_table`); the generator
-derives the timestamped file name and the Go type name from it.
+derives the timestamped file name and the Go type name from it. A migration name
+cannot end in `_test` or in an operating system or architecture such as `_ios`,
+because Go leaves files with such a name out of the build. An existing file is
+never overwritten.
 
 `--dry-run` needs the tracking table to exist; run `migrate:install` once
 first (see [Database-specific behaviour](#database-specific-behaviour)).
@@ -582,12 +595,12 @@ The pattern is always the same: open a `*sql.DB`, create a `migrator.New(db)`, r
 in batch 1:
 
 - PostgreSQL: drops the current schema with `CASCADE` and creates it again.
-  Everything else in that schema (views, sequences, functions, types) is dropped
-  too, and privileges granted on the schema are reset.
-- MySQL: lists the base tables of the current database and drops each one with
-  `SET FOREIGN_KEY_CHECKS = 0` on the same connection.
-- SQLite: lists the tables in `sqlite_master` and drops each one with
-  `PRAGMA foreign_keys = OFF` on the same connection.
+  Everything else in that schema (views, sequences, functions, types, extensions)
+  is dropped too, and privileges granted on the schema are reset.
+- MySQL: drops the views of the current database, then lists its base tables and
+  drops each one with `SET FOREIGN_KEY_CHECKS = 0` on the same connection.
+- SQLite: drops the views, then lists the tables in `sqlite_master` and drops
+  each one with `PRAGMA foreign_keys = OFF` on the same connection.
 
 The connection used for the MySQL/SQLite drops is closed afterwards rather than
 returned to the pool, so the disabled foreign key checks never leak into later
@@ -621,8 +634,10 @@ To undo an `Alter` there, drop a column together with its foreign key using just
 `DropColumn`, and drop a `.Unique()` column's index with `DropIndex` first.
 SQLite also needs a new column to be `Nullable()` or to have a `Default`.
 
-**Migration order.** Migrations run in the order of the timestamp in their name,
-and are rolled back in the reverse order. The two name formats
+**Migration order.** Migrations run in the order of the timestamp in their name.
+They are rolled back the last batch first and, within a batch, the latest
+timestamp first, so a migration that was merged late is undone before the ones
+it was applied after. The two name formats
 (`20260301000000_name` and `2026_03_01_000000_0001_name`) can be mixed.
 
 **Transactions.** Each migration runs in a transaction (unless it implements
@@ -654,7 +669,8 @@ it and never writes to the database — not even the tracking table. It still
 reads the tracking table to find pending migrations, so the table must already
 exist: run `migrate:install` (or `migrator.NewTrackerWithGrammar(db, table,
 grammar).EnsureTable()`) first; otherwise dry-run fails with
-`ErrTrackingTable`. `HasTable`/`HasColumn` report `false` in dry-run mode.
+`ErrTrackingTable`. `HasTable`/`HasColumn` report `false` in dry-run mode, and
+hooks do not run.
 
 ## Concurrency and locking
 
@@ -676,7 +692,8 @@ How the lock works per database:
   `pg_try_advisory_lock(hashtext('go-migration:<table>'))`. Advisory locks are
   scoped to the current database.
 - **MySQL**: a named lock, `GET_LOCK(CONCAT(DATABASE(), ':', 'go-migration:<table>'), 0)`.
-  `GET_LOCK` names are server-wide, so the name includes the database.
+  `GET_LOCK` names are server-wide, so the name includes the database. A name of
+  more than 64 characters, the most MySQL allows, is replaced by its MD5 hash.
 - **SQLite**: no explicit lock; SQLite's database file lock already serialises
   writers.
 
@@ -706,6 +723,27 @@ being returned to the pool, which makes the server drop the lock.
 Session-level locks need a real session: behind a transaction-pooling proxy
 (e.g. PgBouncer in `transaction` mode) connect the migrator directly to the
 database or use session pooling.
+
+## Upgrading to v1.5.0
+
+This release fixes the bugs found in a review of the whole library. No code has
+to change, but check these points:
+
+- **Migration files that never ran**: Go skips files whose name ends in
+  `_test.go` or in another operating system or architecture, such as `_ios.go`.
+  Rename such a *file*; the name passed to `AutoRegister` can stay. The migration
+  then shows up as pending in `migrate:status`.
+- **`.Unsigned()` on MySQL** now works on `TinyInt`, `SmallInt`, `Decimal` and
+  `Float` as well. Columns that exist stay signed until you alter them. Both
+  sides of a foreign key must match, so a new unsigned `SmallInt` column cannot
+  reference an older, signed one.
+- **`Rollback(n)` / `--step=n` and `Reset()`** undo the last batch first. Before,
+  only the name counted, so a migration that was merged late was left in place
+  and an older one was undone instead.
+- **Stray arguments** on the command line are errors. `migrate:fresh --force false`
+  used to run with `--force`; write `--force=false`.
+- **`factory.NewFaker(seed)`**: `Email()` draws more random numbers, so the values
+  generated from a given seed change.
 
 ## Upgrading to v1.3.0
 
